@@ -72,6 +72,17 @@ var target_gear=1.
 var blades=[]
 var burner
 var glass_surfaces=[]
+var glazing=ShaderMaterial.new()
+var flame=ShaderMaterial.new()
+var exhaust_light=OmniLight3D.new()
+var burner_rest:Transform3D
+var nozzle:Vector3
+var lamps=Node3D.new()
+var lamp_mesh=SphereMesh.new()
+var lamp_positions={}
+var lamp_materials=[]
+var lamp_gain=-1.
+
 func bind_aircraft_surfaces():
  burner=plane.get_node("Burner")
  for node in plane.get_children():
@@ -80,6 +91,26 @@ func bind_aircraft_surfaces():
     var mat=node.mesh.surface_get_material(slot)
     if mat and mat.resource_name=="Glass":
      glass_surfaces.append([node,slot])
+ glazing.shader=Shader.new()
+ glazing.shader.code="""
+shader_type spatial;
+render_mode cull_disabled,depth_draw_never;
+uniform float jet;
+void fragment(){
+ vec3 n=FRONT_FACING ? NORMAL : -NORMAL;
+ float edge=pow(1.0-clamp(dot(n,VIEW),0.0,1.0),4.0);
+ vec3 base=mix(vec3(.31,.61,.78),vec3(.085,.092,.104),jet);
+ vec3 tint=mix(vec3(.68,.87,1.),vec3(.92,.68,.32),jet);
+ NORMAL=n;
+ ALBEDO=mix(base,tint,edge*.47);
+ ROUGHNESS=.085;
+ SPECULAR=.87;
+ METALLIC=.09;
+ ALPHA=mix(.18+.23*jet,.78,edge);
+}
+"""
+ bind_exhaust()
+ bind_lamps()
 
 func set_glass_override(material:Material):
  for surface in glass_surfaces:
@@ -91,9 +122,123 @@ func bind_rotor(rotor):
   blade.mesh=active_rotor.mesh
   blade.position=active_rotor.position
 
+func bind_exhaust():
+ burner_rest=burner.transform
+ var bounds=burner.get_aabb()
+ nozzle=bounds.get_center()
+ nozzle.z=bounds.position.z
+ flame.shader=Shader.new()
+ flame.shader.code="""
+shader_type spatial;
+render_mode cull_disabled,depth_draw_never;
+uniform vec3 origin;
+uniform vec3 extent;
+uniform float heat;
+varying vec3 local_pos;
+void vertex(){local_pos=VERTEX-origin;}
+void fragment(){
+ float t=clamp(local_pos.z/extent.z,0.,1.);
+ float radius=extent.y*.5;
+ vec2 delta=vec2(abs(local_pos.x)-(extent.x*.5-radius),local_pos.y);
+ float axis=1.-smoothstep(.17,.91,length(delta)/radius);
+ float side=smoothstep(.18,.96,abs(dot(NORMAL,VIEW)));
+ float core=max(axis,side)*(1.-smoothstep(.52,1.,t));
+ vec3 shell=mix(vec3(1.,.22,.035),vec3(1.,.49,.085),heat);
+ vec3 hot=mix(vec3(1.,.76,.32),vec3(.63,.86,1.28),heat);
+ ALBEDO=vec3(0.);
+ SPECULAR=0.;
+ EMISSION=mix(shell,hot,core)*(.91+.54*heat);
+ ALPHA=(.64+.34*core)*(1.-smoothstep(.67,1.,t));
+}
+"""
+ flame.set_shader_parameter("origin",nozzle)
+ flame.set_shader_parameter("extent",bounds.size)
+ burner.material_override=flame
+ burner.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+ exhaust_light.shadow_enabled=false
+ exhaust_light.omni_range=2.35
+ exhaust_light.position=burner_rest*nozzle+Vector3(0,.12,.28)
+ exhaust_light.visible=false
+ plane.add_child(exhaust_light)
+
 func update_burner():
- burner.visible=frame==7 and f.rpm>.86
- burner.scale.z=1.+.046*sin(sim_time*80.)
+ var firing=frame==7 and f.rpm>.86
+ burner.visible=firing
+ exhaust_light.visible=firing
+ if not firing:return
+ var heat=smoothstep(.86,1.,f.rpm)
+ var pulse=1.+.035*sin(sim_time*48.)+.018*sin(sim_time*79.)
+ var length_factor=(.34+.91*heat)*pulse
+ # Stretch about the nozzle mouths, not the aircraft origin.
+ var pose=burner_rest
+ pose.basis.z*=length_factor
+ pose.origin+=burner_rest.basis.z*nozzle.z*(1.-length_factor)
+ burner.transform=pose
+ flame.set_shader_parameter("heat",heat)
+ exhaust_light.light_color=Color("ff8029").lerp(Color("abcfff"),heat)
+ exhaust_light.light_energy=(.32+1.32*heat)*pulse
+
+func bind_lamps():
+ lamp_mesh.radius=.047
+ lamp_mesh.height=.094
+ lamp_mesh.radial_segments=8
+ lamp_mesh.rings=3
+ plane.add_child(lamps)
+ for color in [Color("ff1610"),Color("14ff78"),Color.WHITE]:
+  var mat=StandardMaterial3D.new()
+  mat.albedo_color=Color(color*.18,1.)
+  mat.metallic_specular=0.
+  mat.emission_enabled=true
+  mat.emission=color
+  lamp_materials.append(mat)
+  var point=MeshInstance3D.new()
+  point.mesh=lamp_mesh
+  point.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+  lamps.add_child(point)
+
+func lamp_anchor(part,tail:bool):
+ # Cache in mesh space so wing upgrades still move both tips.
+ if not lamp_positions.has(part):
+  var box=part.get_aabb()
+  var anchor=box.get_center()
+  var best=-INF
+  for slot in part.mesh.get_surface_count():
+   var vertices=part.mesh.surface_get_arrays(slot)[Mesh.ARRAY_VERTEX]
+   for v in vertices:
+    var score=v.z+.45*v.y if tail else v.x-.04*absf(v.z-box.get_center().z)
+    if score>best:
+     best=score
+     anchor=v
+  lamp_positions[part]=anchor
+ return part.transform*lamp_positions[part]
+
+func place_lamps(idx):
+ lamps.visible=idx!=0
+ if idx==0:return
+ var wing=plane.get_node(["","Upper","Span2","Span3","Span4","Span5","Span6","Delta"][idx])
+ var tail=plane.get_node(["","Rudder","Body2","Rudder","Rudder","Body5","Body6","JetHull"][idx])
+ var tip=lamp_anchor(wing,false)+Vector3(.018,.018,0)
+ lamps.get_child(0).position=Vector3(-tip.x,tip.y,tip.z)
+ lamps.get_child(1).position=tip
+ lamps.get_child(2).position=lamp_anchor(tail,true)+Vector3(0,.018,.02)
+ lamps.get_child(2).material_override=lamp_materials[0]
+ update_lamps()
+
+func update_lamps():
+ if not lamps.visible:return
+ var gain=.85+.49*(1.-world.daylight)+.44*world.storm
+ if absf(gain-lamp_gain)>.015:
+  lamp_gain=gain
+  for mat in lamp_materials:mat.emission_energy_multiplier=gain
+ var phase=fmod(sim_time,1.35)
+ var flash=phase<.065 or (phase>.16 and phase<.225)
+ for i in 2:
+  var point=lamps.get_child(i)
+  var mat=lamp_materials[2 if flash else i]
+  if point.material_override!=mat:
+   point.material_override=mat
+   point.scale=Vector3.ONE*(1.46 if flash else 1.)
+ lamps.get_child(2).visible=phase>.65 and phase<.83
 
 func _ready():
  for j in 8:stats.append([0,0,0])
@@ -137,18 +282,31 @@ func prepare_surfaces():
  var img=grain.get_seamless_image(256,256)
  img.generate_mipmaps()
  var surface=ImageTexture.create_from_image(img)
+ var prepared={}
  for part in plane.get_children():
   if not part is MeshInstance3D:continue
   for i in part.mesh.get_surface_count():
    var m=part.mesh.surface_get_material(i)
-   if not m or m.resource_name in ['Glass','Burn','Black']:continue
+   if not m or prepared.has(m) or m.resource_name in ['Glass','Burn','Black']:continue
+   prepared[m]=true
    m.uv1_triplanar=true
    m.uv1_scale=Vector3(1.5,1.5,1.5)
    if m.resource_name in ['Oak','Maple']:m.uv1_scale=Vector3(8,.46,1.4)
    m.roughness_texture=surface
    m.roughness_texture_channel=BaseMaterial3D.TEXTURE_CHANNEL_RED
    m.roughness=minf(1.,m.roughness*1.64)
+   if m.resource_name in ["Nickel","Brass","Graphite","Alloy"]:
+    m.roughness=.43 if m.resource_name=="Nickel" else .59
+    m.rim_enabled=true
+    m.rim=.27
+    m.rim_tint=.18
+    if m.resource_name=="Nickel":
+     m.clearcoat_enabled=true
+     m.clearcoat=.11
+     m.clearcoat_roughness=.22
    if m.resource_name in ["Canvas","Oak","Maple","Leather","Tyre"]:
+    m.roughness_texture=null
+    m.roughness=.79 if m.resource_name in ["Oak","Maple"] else .94
     m.ao_enabled=true
     m.ao_texture=surface
     m.ao_light_affect=.21
@@ -206,6 +364,9 @@ func configure():
  var lv=mods[0]
  var rotor=["Prop","Prop","Rotor3","Rotor3","Rotor4","Rotor5"][lv]
  bind_rotor(rotor)
+ glazing.set_shader_parameter("jet",1. if idx>=5 else 0.)
+ set_glass_override(glazing)
+ var finishes={}
  for p in plane.get_children():
   var n=str(p.name)
   p.visible=false
@@ -235,12 +396,25 @@ func configure():
    for j in p.mesh.get_surface_count():
     var mat=p.mesh.surface_get_material(j)
     if not mat:continue
-    if mat.resource_name=='Lacquer' or (mat.resource_name=='Alloy' and idx>=5 and n in ['JetHull','Delta','Body5','Body6','Span5','Span6','Twin']):
+    var painted=mat.resource_name=='Lacquer' or (mat.resource_name=='Alloy' and idx>=5 and n in ['JetHull','Delta','Body5','Body6','Span5','Span6','Twin'])
+    if not painted and mat.resource_name!='Alloy':continue
+    var key=mat.resource_name+str(painted)
+    if not finishes.has(key):
      var m=mat.duplicate()
-     m.albedo_color=Color(PAINT[color])
-     m.roughness=.67-mods[4]*.057
-     if idx>=5:m.metallic=.36
-     p.set_surface_override_material(j,m)
+     if painted:
+      m.albedo_color=Color(PAINT[color])
+      if idx>=5:m.metallic=.36
+     var modern=idx>=4
+     m.roughness=(.49-.042*mods[4]) if modern else (.76-.054*mods[4] if painted else .59)
+     m.rim_enabled=true
+     m.rim=.44 if modern else .17
+     m.rim_tint=.22 if modern else .36
+     m.clearcoat_enabled=modern
+     m.clearcoat=.24 if painted else .12
+     m.clearcoat_roughness=.18
+     finishes[key]=m
+    p.set_surface_override_material(j,finishes[key])
+ place_lamps(idx)
  active_rotor.scale=Vector3.ONE*(1.+lv*.014)
  active_rotor.rotation.z=.42
  target_gear=1.
@@ -369,6 +543,8 @@ func finish(reason,ok=false):
  damage_note=""
  if f.crash!="" and f.pos.is_finite() and f.crash!="Uçuş kesildi":
   state='impact'
+  lamps.visible=false
+  exhaust_light.visible=false
   breakdown=preload('res://impact.gd').new()
   add_child(breakdown)
   breakdown.start(self)
@@ -552,6 +728,7 @@ func _process(dt):
   if events%6==0:world.weather(.5+.46*cos(f.t*.011+(PI if weather_id==1 else 0.)),[0.,0.,.85][weather_id])
  if state=='impact':notify_left=0.
  if state!='pause':
+  update_lamps()
   world.tick(dt,cam.position,Vector3(3,0,1))
  sound.update(f,not muted and state=='fly',camera_id==1)
  hud.queue_redraw()
