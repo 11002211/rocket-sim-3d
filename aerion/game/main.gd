@@ -45,6 +45,13 @@ var stats=[]
 var mode=0
 var preset=2
 var muted=false
+var engine_volume=80
+var effects_volume=80
+var voice_enabled=true
+var touch_sensitivity=1
+var show_fps=true
+var final_complete=false
+var voice_level=0.
 var camera_id=0
 var orbit=.96
 var elevation=.242
@@ -335,6 +342,8 @@ func _ready():
  add_child(sound)
  alert=preload("res://alerts.gd").new()
  add_child(alert)
+ voice_level=alert.volume_db
+ apply_audio()
  apply_settings()
  world.sector(zone)
  configure()
@@ -380,12 +389,28 @@ func load_state():
  if c.load('user://aerion.cfg')!=OK:return
  for k in ['cash','unlocked','fleet','frame','parts','best','mode','preset','muted','stats','palette','weather_id','gyro','zone','completed','can_resume']:
   set(k,c.get_value('profile',k,get(k)))
+ for key in ["engine_volume","effects_volume","touch_sensitivity"]:
+  var value=c.get_value("settings",key,get(key))
+  if value is int:set(key,clampi(value,0,2 if key=="touch_sensitivity" else 100))
+ for key in ["voice_enabled","show_fps"]:
+  var value=c.get_value("settings",key,get(key))
+  if value is bool:set(key,value)
+ var last_win=c.get_value("journal","final_complete",false)
+ final_complete=last_win is bool and last_win
  job=unlocked
 func save():
  var c=ConfigFile.new()
  for k in ['cash','unlocked','fleet','frame','parts','best','mode','preset','muted','stats','palette','weather_id','gyro','zone','completed','can_resume']:
   c.set_value('profile',k,get(k))
+ for key in ["engine_volume","effects_volume","touch_sensitivity","voice_enabled","show_fps"]:
+  c.set_value("settings",key,get(key))
+ if state=="end" and win and job==JOBS.size()-1:final_complete=true
+ c.set_value("journal","final_complete",final_complete)
  if c.save('user://aerion.cfg')!=OK:toast('Kayıt yazılamadı')
+
+func apply_audio():
+ sound.set_levels(muted,engine_volume,effects_volume)
+ alert.volume_db=voice_level if voice_enabled and not muted else -80.
 func toast(msg):
  notice=msg
  notify_left=2.6
@@ -593,6 +618,7 @@ func resume_profile():
  toast("Kuzgun hazır   •   4. görev açıldı")
 func launch():
  clear_contract()
+ sound.start_flight()
  for g in gates:g.queue_free()
  gates.clear()
  if job==6:frame=0
@@ -663,6 +689,10 @@ func finish(reason,ok=false):
   breakdown=preload('res://impact.gd').new()
   add_child(breakdown)
   breakdown.start(self)
+  for player in breakdown.get_children():
+   if player is AudioStreamPlayer:
+    if muted or effects_volume==0:player.stop()
+    else:player.volume_db+=linear_to_db(effects_volume*.01)
   var tip="Daha erken düzleş"
   if f.stall or f.loss>.18:tip="Tutunma kaybı • Hızını koru"
   elif absf(f.roll)>.38:tip="Yere yakın yatışı azalt"
@@ -881,7 +911,9 @@ func _physics_process(dt):
  f.control=ctrl
  f.gear=move_toward(f.gear,target_gear,dt*.64)
  var wind=Vector3((.23 if mode==0 else 1.)+world.storm*(4.+sin(f.t)*2.),world.storm*sin(f.t*2.3)*1.7,1.6)
+ var was_airborne=f.airborne
  f.step(dt,ctrl,maxf(-12,world.height(f.pos.x,f.pos.z)),wind,mode)
+ sound.flight_events(f,was_airborne,world.storm,dt)
  if not f.pos.is_finite():
   finish("Uçuş kesildi")
   return
@@ -909,7 +941,7 @@ func _process(dt):
  if state!='pause':
   update_lamps()
   world.tick(dt,cam.position,f.wind if f.wind.length_squared()>.01 else Vector3(.8,0,.25))
- sound.update(f,not muted and state=='fly',camera_id==1)
+ sound.update(f,state=='fly',camera_id==1,world.storm)
  hud.queue_redraw()
 func _notification(what):
  if what==NOTIFICATION_WM_GO_BACK_REQUEST and state!="home":

@@ -14,16 +14,27 @@ var grey=Color('b7cace')
 var gold=Color('ffb43e')
 var mint=Color('7de1c1')
 var page=0
+var audio_page=false
+var styles={}
+const REGIONS=[0,0,1,0,3,0,2,0,3,1,4,0,5,1,6,7]
+const WEATHER=["Gündüz","Gün batımı","Fırtına"]
+const SKY_COLORS=[Color("91dbff"),Color("ffc181"),Color("c9b2ff")]
 func _ready():
  set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
  bold.base_font=font
  bold.variation_embolden=.65
  mouse_filter=MOUSE_FILTER_IGNORE
 func box(x,y,width,height,c,r=12):
- var style=StyleBoxFlat.new()
- style.bg_color=c
- style.set_corner_radius_all(r)
- draw_style_box(style,Rect2(x,y,width,height))
+ var key=(c.to_rgba32()<<6)+int(r)
+ if not styles.has(key):
+  var style=StyleBoxFlat.new()
+  style.bg_color=c
+  style.set_corner_radius_all(r)
+  if r>=8:
+   style.set_border_width_all(1)
+   style.border_color=Color("ffe2a9ac") if c==gold else Color("9bd5ee35")
+  styles[key]=style
+ draw_style_box(styles[key],Rect2(x,y,width,height))
 func label(x,y,t,sz=18,c=white,heavy=false,align=0):
  var face=bold if heavy else font
  var pos=Vector2(x,y)
@@ -132,6 +143,20 @@ func paintshop():
  label(48,644,"Rengi önizliyorsun. Onayda kredi harcanır." if not has else "Bu boya uçakta zaten uygulanmış.",16,grey)
  btn(46,h-111,120,"Geri","garage")
  btn(178,h-111,255,"Uygulandı" if has else "Boyat  •  %d KR"%g.price(g.swatch),"applypaint",not has)
+func badge(x,y,width,title,color):
+ box(x,y,width,24,Color(color,.125),7)
+ label(x+width*.5,y+17,title,14,color,true,1)
+
+func checkmark(x,y):
+ draw_circle(Vector2(x,y),10,Color(mint,.16))
+ draw_line(Vector2(x-5,y),Vector2(x-1,y+4),mint,2.3,true)
+ draw_line(Vector2(x-1,y+4),Vector2(x+6,y-4),mint,2.3,true)
+
+func active_card(x,y,width,height):
+ box(x,y,width,height,Color("204459"),12)
+ box(x,y+9,4,height-18,gold,2)
+ draw_line(Vector2(x+15,y+1),Vector2(x+width-15,y+1),Color(gold,.53),1.5)
+
 func jobs():
  var g=game
  var x=w*.5-463
@@ -141,50 +166,100 @@ func jobs():
  for j in 8:
   var n=j+page*8
   var y=100+j*68
-  box(x+24,y,877,62,Color('20475a') if n==g.job else Color('132e40'))
-  var col=grey if n>g.unlocked else white
-  label(x+44,y+39,"%02d"%(n+1),18,gold,true)
-  label(x+95,y+39,g.JOBS[n][0],19,col,true)
-  label(x+306,y+38,g.JOBS[n][1],16,col)
-  if n<=g.unlocked:btn(x+783,y+6,111,"Seçildi" if n==g.job else "Seç","job"+str(n),n==g.job,50)
-  else:label(x+843,y+38,'Kilitli',16,grey,true,1)
+  var done=n<g.unlocked or (n==15 and g.final_complete)
+  var locked=n>g.unlocked
+  var selected=n==g.job and not locked
+  var weather=g.weather_id
+  if n in [7,11]:weather=0
+  elif n in [5,10,14]:weather=2
+  elif n in [8,9]:weather=1
+  if selected:active_card(x+24,y,877,62)
+  else:box(x+24,y,877,62,Color("0e2433") if locked else (Color("12383e") if done else Color("153246")))
+  var col=Color("8ca4b2") if locked else white
+  label(x+55,y+27,"%02d"%(n+1),17,grey if locked else gold,true,1)
+  if done:checkmark(x+55,y+44)
+  label(x+88,y+26,g.JOBS[n][0],19,col,true)
+  label(x+88,y+49,g.JOBS[n][1],15,col if locked else grey)
+  label(x+537,y+29,g.ZONES[REGIONS[n]],15,grey,true,2)
+  badge(x+550,y+19,112,WEATHER[weather],SKY_COLORS[weather])
+  label(x+765,y+38,"%d KR"%g.JOBS[n][2],17,grey if locked else gold,true,2)
+  if not locked:btn(x+783,y+6,111,"Seçildi" if selected else "Seç","job"+str(n),selected,50)
+  else:label(x+839,y+38,"Kilitli",16,grey,true,1)
  btn(x+24,h-113,188,"1 – 8" if page else "9 – 16","page")
  btn(x+228,h-113,269,"Serbest uçuş","free")
  btn(x+517,h-113,189,"Sözleşmeler","contracts",true)
  btn(x+719,h-113,182,"Hangar","home")
+
 func contracts():
  var g=game
  var x=w*.5-470
+ var cleared=0
+ for i in 12:
+  if (g.zone*12+i) in g.completed:cleared+=1
  box(x,28,940,h-56,panel,18)
- label(x+28,83,"Sözleşmeler    /    %d · 96"%g.completed.size(),26,white,true)
+ label(x+28,72,"Sözleşmeler",28,white,true)
+ label(x+30,98,"Toplam  %d / 96"%g.completed.size(),15,grey)
+ label(x+310,73,"Bölge    %d / 12"%cleared,18,mint,true)
+ box(x+310,85,228,6,Color("29495b"),3)
+ if cleared>0:box(x+310,85,19*cleared,6,mint,3)
  btn(x+572,48,337,g.ZONES[g.zone]+"   ›","zone",true,50)
  for i in 12:
   var px=x+25+(i%2)*451
   var py=122+int(i/2)*87
-  box(px,py,436,78,Color('173548'))
-  label(px+18,py+32,g.Contract.TASKS[i],20,white,true)
-  label(px+18,py+61,g.Contract.HINTS[i],15,grey)
   var checked=(g.zone*12+i) in g.completed
-  btn(px+306,py+11,119,"Bitti" if checked else "%d KR"%(440+i*85+g.zone*39),"task"+str(i),not checked)
+  var weather=2 if i==11 else g.weather_id
+  if g.job==-2 and g.task==i:active_card(px,py,436,78)
+  else:box(px,py,436,78,Color("12383e") if checked else Color("173548"))
+  label(px+16,py+31,g.Contract.TASKS[i],18,white,true)
+  var tag=WEATHER[weather]
+  if i==7:tag="Süreli"
+  elif i==10:tag="Hassas"
+  elif i==5:tag="Yakıt sınırı"
+  badge(px+190,py+12,104,tag,gold if i in [5,7,10] else SKY_COLORS[weather])
+  label(px+16,py+60,g.Contract.HINTS[i],15,grey)
+  if checked:
+   box(px+306,py+11,119,56,Color("174e4d"),11)
+   checkmark(px+329,py+39)
+   label(px+347,py+45,"Bitti",17,mint,true)
+   buttons.append([Rect2(px+306,py+11,119,56),"task"+str(i)])
+  else:btn(px+306,py+11,119,"%d KR"%(440+i*85+g.zone*39),"task"+str(i),true)
  btn(x+25,h-115,433,"Kariyer","jobs")
  btn(x+479,h-115,433,"Hangar","home")
+
 func settings():
  var x=w*.5-345
  var g=game
  box(x,29,690,h-58,panel,17)
- label(x+31,87,"Uçuş ayarları",32,white,true)
+ label(x+31,82,"Uçuş ayarları",30,white,true)
+ btn(x+341,45,137,"Genel","general_page",not audio_page,44)
+ btn(x+487,45,168,"Ses ve kontrol","audio_page",audio_page,44)
  var lines=[
-  ["Görüntü",["Ekonomik","Dengeli","Yüksek","Ultra","Sinematik"][g.preset],"quality"],
-  ["Pilot yardımı",["Kolay","Sportif","Serbest"][g.mode],"mode"],
-  ["Gökyüzü",["Gündüz","Gün batımı","Fırtına"][g.weather_id],"weather"],
-  ["Ses ve uyarılar","Kapalı" if g.muted else "Açık","mute"],
-  ["Eğimle kontrol","Açık" if g.gyro else "Kapalı","gyro"],
-  ["Serbest uçuş bölgesi",g.ZONES[g.zone],"zone"]]
+  ["Görüntü",["Ekonomik","Dengeli","Yüksek","Ultra","Sinematik"][g.preset],"quality","Çözünürlük, gölgeler ve görüş mesafesi"],
+  ["Pilot yardımı",["Kolay","Sportif","Serbest"][g.mode],"mode","Uçuş dengeleme desteğini ayarlar."],
+  ["Gökyüzü",WEATHER[g.weather_id],"weather","Sabit havalı görevler dışında geçerlidir."],
+  ["Genel ses","Kapalı" if g.muted else "Açık","mute","Tüm oyun seslerini açar veya kapatır."],
+  ["Eğimle kontrol","Açık" if g.gyro else "Kapalı","gyro","Tableti eğerek uçağı yönlendirin."],
+  ["Serbest uçuş bölgesi",g.ZONES[g.zone],"zone","Keşif ve sözleşme haritasını seçer."]]
+ if audio_page:
+  lines=[
+   ["Motor",g.engine_volume,"engine_volume","Pervane, türbin ve art yakıcı sesi"],
+   ["Efektler",g.effects_volume,"effects_volume","Rüzgâr, hava, mekanik ve menü sesleri"],
+   ["Sesli uyarılar","Açık" if g.voice_enabled else "Kapalı","voice","Ekran uyarıları her zaman görünür."],
+   ["Dokunma hassasiyeti",["Yavaş","Normal","Hızlı"][g.touch_sensitivity],"sensitivity","Daha yumuşak veya seri dönüş tepkisi"],
+   ["FPS göstergesi","Açık" if g.show_fps else "Kapalı","fps","Uçuşta kare hızını sağ üstte gösterir."],
+   ["Genel ses","Kapalı" if g.muted else "Açık","mute","Diğer ses tercihlerinizi değiştirmez."]]
  for i in lines.size():
   var row=lines[i]
   var y=102+i*69
-  label(x+35,y+36,row[0],22)
-  btn(x+341,y,314,row[1]+"   ›",row[2])
+  label(x+35,y+23,row[0],19,white,true)
+  label(x+35,y+47,row[3],14,grey)
+  if audio_page and i<2:
+   btn(x+341,y,66,"−",row[2]+"_down")
+   btn(x+589,y,66,"+",row[2]+"_up")
+   label(x+498,y+26,"%%%d"%row[1],18,white,true,1)
+   box(x+420,y+39,156,6,Color("29495b"),3)
+   if row[1]>0:box(x+420,y+39,1.56*row[1],6,mint,3)
+  else:btn(x+341,y,314,row[1]+"   ›",row[2])
  label(x+34,565,"Sağ çubuk yukarı → tırmanış   •   Sol sürgü → gaz",18,mint)
  label(x+34,604,"WASD / oklar   •   Shift / Ctrl gaz   •   C kamera   •   F flap",17,grey)
  label(x+34,638,"Q / E dümen   •   Boşluk gaz kes   •   Esc duraklat",17,grey)
@@ -275,7 +350,7 @@ func flight():
  btn(150,h-105,121,"Fren","brake",f.brake)
  btn(285,h-105,121,"Flap","flaps",f.flaps)
  if g.frame>=5:btn(422,h-105,152,"İniş takımı","gear",f.gear>.5)
- if f.t>1.:label(w-35,111,"%d FPS"%Engine.get_frames_per_second(),15,white,true,2)
+ if g.show_fps and f.t>1.:label(w-35,111,"%d FPS"%Engine.get_frames_per_second(),15,white,true,2)
  if f.airborne and f.health<.92:label(32,116,"Gövde %d %%"%(100*f.health),17,gold,true)
 func modal():
  var g=game
@@ -324,7 +399,18 @@ func release():
  game.stick=Vector2.ZERO
 func action(a):
  var g=game
+ if a!="launch":g.sound.cue("click")
  match a:
+  'general_page','audio_page':audio_page=a=='audio_page'
+  'engine_volume_down','engine_volume_up','effects_volume_down','effects_volume_up':
+   var key="engine_volume" if a.begins_with("engine") else "effects_volume"
+   g.set(key,clampi(g.get(key)+(10 if a.ends_with("_up") else -10),0,100))
+   g.apply_audio()
+  'voice':
+   g.voice_enabled=not g.voice_enabled
+   g.apply_audio()
+  'sensitivity':g.touch_sensitivity=(g.touch_sensitivity+1)%3
+  'fps':g.show_fps=not g.show_fps
   'home','fleet','garage','settings','jobs','contracts':
    page=int(g.job>=8)
    g.menu(a)
@@ -358,7 +444,9 @@ func action(a):
    g.preset=(g.preset+1)%5
    g.apply_settings()
   'mode':g.mode=(g.mode+1)%3
-  'mute':g.muted=not g.muted
+  'mute':
+   g.muted=not g.muted
+   g.apply_audio()
   'gyro':g.gyro=not g.gyro
   'zone':
    g.zone=(g.zone+1)%8
@@ -382,6 +470,7 @@ func action(a):
     return
    g.can_resume=false
    g.cash-=cost
+   g.sound.cue("confirm")
    g.palette[g.frame]=g.swatch
    g.save()
    g.toast("Boya uygulandı   −%d KR"%cost)
@@ -397,12 +486,15 @@ func action(a):
     g.can_resume=false
     g.cash-=g.COST[i]
     g.fleet.append(i)
+    g.sound.cue("confirm")
     g.toast("%s filoya katıldı   −%d KR"%[g.TYPES[i],g.COST[i]])
    g.frame=i
    g.menu()
    g.save()
   'brake':g.f.brake=not g.f.brake
-  'flaps':g.f.flaps=not g.f.flaps
+  'flaps':
+   g.f.flaps=not g.f.flaps
+   g.sound.cue('flap')
   'gear':
    if g.f.airborne:g.target_gear=1.-g.target_gear
   'camera':
@@ -433,6 +525,7 @@ func action(a):
      g.can_resume=false
      g.cash-=price
      g.parts[i]+=1
+     g.sound.cue("confirm")
      g.motor_demo=false
      g.toast(g.LABELS[i]+" yükseltildi   −%d KR"%price)
      g.configure()
@@ -479,7 +572,10 @@ func _input(e):
  if not held.has(id):return
  var diff=p-pointers[id]
  match held[id]:
-  'stick':g.stick=((p-Vector2(w-158,h-164))*Vector2(1,-1)/88.).limit_length()
+  'stick':
+   var value=((p-Vector2(w-158,h-164))*Vector2(1,-1)/88.).limit_length()
+   if id>=0:value*=1.+(g.touch_sensitivity-1)*.24*(1.-value.length())
+   g.stick=value
   'gas':
    g.f.throttle=clampf((h-97-p.y)/184.,0.,1.)
    g.f.brake=false
