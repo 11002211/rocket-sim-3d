@@ -23,6 +23,8 @@ var cabin=0.
 var hiss=0.
 var low=0.
 var side=0.
+var motor_low=0.
+const CABIN_GAIN=.66834 # -3.5 dB
 var cabin_l=0.
 var cabin_r=0.
 var alarm_time=0.
@@ -37,8 +39,43 @@ var flex_phase=0.
 var strain=0.
 var rumble=0.
 
+const LAYERS=["prop_idle","prop_cruise","jet_idle","jet_high","afterburner","wind","rain"]
+var loops={}
+var filters={}
+var enclosure=0.
+
+func setup_bus(label):
+ var index=AudioServer.get_bus_index(label)
+ if index<0:
+  index=AudioServer.bus_count
+  AudioServer.add_bus()
+  AudioServer.set_bus_name(index,label)
+ for i in AudioServer.get_bus_effect_count(index):
+  var effect=AudioServer.get_bus_effect(index,i)
+  if effect is AudioEffectLowPassFilter:
+   filters[label]=effect
+   return
+ var lowpass=AudioEffectLowPassFilter.new()
+ lowpass.cutoff_hz=18000.
+ AudioServer.add_bus_effect(index,lowpass)
+ filters[label]=lowpass
+
 func _ready():
  if AudioServer.get_driver_name()=="Dummy":return
+ setup_bus("AerionEngine")
+ setup_bus("AerionAir")
+ for key in LAYERS:
+  var path="res://audio/%s.ogg"%key
+  if not ResourceLoader.exists(path):continue
+  var clip=load(path) as AudioStreamOggVorbis
+  if not clip:continue
+  clip.loop=true
+  var player=AudioStreamPlayer.new()
+  player.bus="AerionAir" if key in ["wind","rain"] else "AerionEngine"
+  player.stream=clip
+  player.volume_db=-80.
+  add_child(player)
+  loops[key]=player
  var gen=AudioStreamGenerator.new()
  gen.mix_rate=RATE
  gen.buffer_length=.085
@@ -50,6 +87,9 @@ func set_levels(muted,motor,effects):
  engine_gain=0. if muted else motor*.01
  effect_gain=0. if muted else effects*.01
  if effect_gain==0.:queue.clear()
+ for player in loops.values():
+  if (effect_gain if player.bus=="AerionAir" else engine_gain)<=0.:
+   player.volume_db=-80.
 
 func cue(kind,level=1.,speed=0.):
  if not out or effect_gain<=0.:return
@@ -155,28 +195,64 @@ func mix_events(frames):
   event.phase=angle
   if event.pos>=event.length:queue.remove_at(i)
 
+# Return the fraction still needed from the generator for this layer.
+func layer(key,gain,pitch,blend):
+ if not loops.has(key):return 1.
+ var player=loops[key]
+ if gain>0. and not player.playing:
+  player.pitch_scale=pitch
+  player.play()
+ elif player.playing:
+  player.pitch_scale=lerpf(player.pitch_scale,pitch,blend)
+ var target=linear_to_db(maxf(gain,.0001))
+ player.volume_db=lerpf(player.volume_db,target,blend)
+ if gain<=0. and player.volume_db< -79.5:
+  player.volume_db=-80.
+  player.stop()
+ return 0.
+
 func update(f,flying,cockpit,storm):
  if not out:return
+ var dt=maxf(get_process_delta_time(),.001)
+ var blend=1.-exp(-35.*dt)
+ enclosure=lerpf(enclosure,1. if cockpit and flying else 0.,1.-exp(-12.*dt))
+ for label in filters:
+  filters[label].cutoff_hz=lerpf(18000.,1350.,enclosure)
+  AudioServer.set_bus_volume_db(AudioServer.get_bus_index(label),-3.5*enclosure)
+ var idx:int=f.frame if f else 0
+ var rpm=clampf(f.rpm,0.,1.) if f else 0.
+ var jet=idx>=5
+ var fade=smoothstep(.15,.78,rpm)
+ var prop_pitch=(.78+rpm*.58)*(.94+.03*(idx-1))
+ var jet_pitch=.85+rpm*.45
+ var prop_gain=engine_gain*(.38+.4*rpm) if flying and idx>0 and not jet else 0.
+ var jet_gain=engine_gain*(.35+.43*rpm) if flying and jet else 0.
+ var idle=layer("prop_idle",prop_gain*(1.-fade),prop_pitch,blend)
+ var cruise=layer("prop_cruise",prop_gain*fade,prop_pitch,blend)
+ var jet_idle=layer("jet_idle",jet_gain*(1.-fade),jet_pitch,blend)
+ var high=layer("jet_high",jet_gain*fade,jet_pitch,blend)
+ var synth=lerpf(jet_idle,high,fade) if jet else lerpf(idle,cruise,fade)
+ var burner=smoothstep(.80,.99,rpm) if idx==7 else 0.
+ burner*=layer("afterburner",jet_gain*burner*.72,jet_pitch,blend)
+ var speed=f.speed if f else 0.
+ var rush=clampf(speed*.00145,0.,.265)+.14*f.buffet if f else 0.
+ if f and not f.airborne:rush+=minf(.12,f.speed*.004)
+ var wind=rush*effect_gain if flying else 0.
+ var rain=storm*effect_gain if flying else 0.
+ wind*=layer("wind",wind*1.65,.75+clampf(speed/110.,0.,1.)*.65,blend)
+ rain*=layer("rain",rain*.42,1.,blend)
  var frames=out.get_frames_available()
  if frames<=0:return
  mix.resize(frames)
  var run=flying and (effect_gain>0. or engine_gain>0.)
- if not run and maxf(amp,maxf(wind_gain,wet))<.0001:
+ if not f or not run and maxf(amp,maxf(wind_gain,wet))<.0001:
   mix.fill(Vector2.ZERO)
   if queue.is_empty():
    out.push_buffer(mix)
    return
  else:
-  var idx:int=f.frame
-  var rpm=clampf(f.rpm,0.,1.)
-  var jet:bool=f.jet
   var target=lerpf(IDLE[idx],REDLINE[idx],rpm)
   var power=(.073+.244*rpm)*engine_gain if flying and idx>0 else 0.
-  var rush=clampf(f.speed*.00145,0.,.265)+.14*f.buffet
-  if not f.airborne:rush+=minf(.12,f.speed*.004)
-  var wind=rush*effect_gain if flying else 0.
-  var rain=storm*effect_gain if flying else 0.
-  var burner=smoothstep(.81,.99,rpm) if idx==7 else 0.
   var blade_count:float=BLADE[idx]
   var whistle=1.87+idx*.062
   var piston=.12+.049*idx
@@ -203,6 +279,7 @@ func update(f,flying,cockpit,storm):
     turbine=fmod(turbine+frequency*whistle*INV_RATE,1.)
     var whine=(.046+.094*compressor)*sin(TAU*turbine+.19*hiss)
     engine=tanh(.205*sin(x)+1.14*hiss+.13*n+low*1.52)+whine
+    engine*=synth
     if burner>0.:
      bass=fmod(bass+(43.+21.*rpm+low*11.)*INV_RATE,1.)
      engine+=burner*(.42*sin(TAU*bass)+1.93*low+.11*n)
@@ -214,7 +291,7 @@ func update(f,flying,cockpit,storm):
     engine+=(pulse-.2)*(.86-.48*rpm)+hiss*(.33+.7*pulse+.39*rpm+.23*prop)
     exhaust_phase=fmod(exhaust_phase+frequency*.5*INV_RATE,1.)
     engine+=(.09+.21*rpm)*sin(TAU*exhaust_phase)*(.8+.2*prop)
-    engine=tanh(engine*1.35)
+    engine=tanh(engine*1.35)*synth
    var tone=0.
    if alarm>0.:
     alarm_time=fmod(alarm_time+INV_RATE,1.)
@@ -231,10 +308,12 @@ func update(f,flying,cockpit,storm):
     stereo+=strain*(.023*sin(3.*flex_angle+.5*side)+.047*side)
    var left=center-stereo
    var right=center+stereo
-   cabin_l+=(left-cabin_l)*.089
-   cabin_r+=(right-cabin_r)*.089
-   var motor=engine*amp*(1.-.36*cabin)+tone
-   mix[j]=Vector2(motor+lerpf(left,cabin_l*.58,cabin),motor+lerpf(right,cabin_r*.58,cabin))
+   # The generator shares its output with UI events. Filter only flight audio.
+   motor_low+=(engine*amp-motor_low)*.319
+   cabin_l+=(left-cabin_l)*.319
+   cabin_r+=(right-cabin_r)*.319
+   var motor=lerpf(engine*amp,motor_low*CABIN_GAIN,cabin)+tone
+   mix[j]=Vector2(motor+lerpf(left,cabin_l*CABIN_GAIN,cabin),motor+lerpf(right,cabin_r*CABIN_GAIN,cabin))
  if not queue.is_empty():mix_events(frames)
  for j in frames:
   var v=mix[j]
@@ -242,6 +321,13 @@ func update(f,flying,cockpit,storm):
  out.push_buffer(mix)
 
 func _exit_tree():
+ for player in loops.values():player.stop()
+ loops.clear()
+ for label in filters:
+  filters[label].cutoff_hz=18000.
+  var index=AudioServer.get_bus_index(label)
+  if index>=0:AudioServer.set_bus_volume_db(index,0.)
+ filters.clear()
  stop()
  out=null
  stream=null

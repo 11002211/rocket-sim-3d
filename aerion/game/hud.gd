@@ -14,9 +14,10 @@ var grey=Color('b7cace')
 var gold=Color('ffb43e')
 var mint=Color('7de1c1')
 var page=0
+var fleet_page=0
+var garage_page=0
 var audio_page=false
 var styles={}
-const REGIONS=[0,0,1,0,3,0,2,0,3,1,4,0,5,1,6,7]
 const WEATHER=["Gündüz","Gün batımı","Fırtına"]
 const SKY_COLORS=[Color("91dbff"),Color("ffc181"),Color("c9b2ff")]
 func _ready():
@@ -66,7 +67,7 @@ func home():
  shade(false)
  var g=game
  box(29,87,261,103,Color("081d2c8c"))
- label(43,116,"0%d    /    %s"%[g.frame+1,g.ERAS[g.frame].to_upper()],16,gold,true)
+ label(43,116,"%02d    /    %s"%[g.frame+1,g.ERAS[g.frame].to_upper()],16,gold,true)
  label(40,168,g.TYPES[g.frame],46,white,true)
  if g.can_resume:btn(w-359,88,323,"Kuzgun ile devam et   •   1.118 KR","resume_profile",false,54)
  var y=h-134
@@ -85,8 +86,10 @@ func garage():
  box(22,20,455,h-40,panel,18)
  label(47,69,"Atölye",32,white,true)
  label(449,65,"%d KR"%g.cash,21,gold,true,2)
- for j in 7:
-  var y=97+j*76
+ btn(185,37,116,"8 – 10  ›" if garage_page==0 else "‹  1 – 7","garage_page",false,43)
+ for row in (7 if garage_page==0 else 3):
+  var j=garage_page*7+row
+  var y=97+row*76
   var lv=g.parts[j]
   label(47,y+21,g.LABELS[j]+"   "+str(lv)+"/5",20,white,true)
   label(47,y+45,("Yeni motoru gör  ›" if not g.motor_demo else "Eski motora dön  ‹") if j==0 else g.DESC[j],15,mint if j==0 else grey)
@@ -107,8 +110,10 @@ func fleet():
  box(20,20,427,h-40,panel,18)
  label(44,65,"Filo",31,white,true)
  label(420,63,"%s KR"%g.cash,20,gold,true,2)
- for j in 8:
-  var y=84+j*65
+ btn(40,536,386,"7 – 12  ›" if fleet_page==0 else "‹  1 – 6","fleet_page")
+ for row in 6:
+  var j=fleet_page*6+row
+  var y=88+row*73
   if j==g.preview:box(33,y,398,61,Color("275265"))
   label(47,y+24,"%02d   %s"%[j+1,g.TYPES[j]],20,gold if g.preview==j else white,true)
   label(48,y+47,g.ERAS[j],15,grey)
@@ -125,7 +130,7 @@ func fleet():
  btn(178,h-109,248,title,"buy",owned or cost<=g.cash)
  box(w*.5-5,35,474,80,Color("091e2cd9"))
  label(w*.5+16,70,g.TYPES[i],25,white,true)
- label(w*.5+16,97,["Uzun kanat • T kuyruk","Açık radyal • Çift kanat","Çift dümen • V destek","Üstten kanat • Gözlem","Yarış profili • Kapalı kokpit","Çift motor • Kanat ucu tankları","Tek jet • Süpürülmüş kanat","Delta • Çift eğik kuyruk"][i],16,mint)
+ label(w*.5+16,97,["Uzun kanat • T kuyruk","Açık radyal • Çift kanat","Çift dümen • V destek","Üstten kanat • Gözlem","Yarış profili • Kapalı kokpit","Çift motor • Kanat ucu tankları","Tek jet • Süpürülmüş kanat","Delta • Çift eğik kuyruk","Çift şamandıra • Suya iniş","İkiz motor • Akrobasi","Yüksek kanat • Ağır kargo","İleri ok kanat • V kuyruk"][i],16,mint)
 func paintshop():
  var g=game
  box(22,20,440,h-40,panel,18)
@@ -167,13 +172,10 @@ func jobs():
  for j in 8:
   var n=j+page*8
   var y=100+j*68
-  var done=n<g.unlocked or (n==15 and g.final_complete)
+  var done=n<g.unlocked or (n==23 and g.final_complete)
   var locked=n>g.unlocked
   var selected=n==g.job and not locked
-  var weather=g.weather_id
-  if n in [7,11]:weather=0
-  elif n in [5,10,14]:weather=2
-  elif n in [8,9]:weather=1
+  var weather=g.job_weather(n)
   if selected:active_card(x+24,y,877,62)
   else:box(x+24,y,877,62,Color("0e2433") if locked else (Color("12383e") if done else Color("153246")))
   var col=Color("8ca4b2") if locked else white
@@ -182,13 +184,13 @@ func jobs():
   label(x+88,y+26,g.JOBS[n][0],19,col,true)
   var description=g.JOBS[n][1]
   label(x+88,y+49,description,14,col if locked else grey)
-  label(x+295,y+26,"Min: %s"%g.TYPES[g.MIN_FRAME[n]],13,col if locked else gold,true)
-  label(x+537,y+29,g.ZONES[REGIONS[n]],15,grey,true,2)
+  label(x+295,y+26,("Yalnız %s" if n in g.EXACT_FRAME else "Min: %s")%g.TYPES[g.MIN_FRAME[n]],13,col if locked else gold,true)
+  label(x+537,y+29,g.ZONES[g.JOB_REGIONS[n]],15,grey,true,2)
   badge(x+550,y+19,112,WEATHER[weather],SKY_COLORS[weather])
   label(x+765,y+38,"%d KR"%g.job_reward(n),17,grey if locked else gold,true,2)
   if not locked:btn(x+783,y+6,111,"Seçildi" if selected else "Seç","job"+str(n),selected,50)
   else:label(x+839,y+38,"Kilitli",16,grey,true,1)
- btn(x+24,h-113,188,"1 – 8" if page else "9 – 16","page")
+ btn(x+24,h-113,188,["9 – 16  ›","17 – 24  ›","1 – 8  ›"][page],"page")
  btn(x+228,h-113,269,"Serbest uçuş","free")
  btn(x+517,h-113,189,"Sözleşmeler","contracts",true)
  btn(x+719,h-113,182,"Hangar","home")
@@ -197,35 +199,35 @@ func contracts():
  var g=game
  var x=w*.5-470
  var cleared=0
- for i in 12:
-  if (g.zone*12+i) in g.completed:cleared+=1
+ for i in g.Contract.TASKS.size():
+  if g.Contract.completion_key(g.zone,i) in g.completed:cleared+=1
  box(x,28,940,h-56,panel,18)
  label(x+28,72,"Sözleşmeler",28,white,true)
- label(x+30,98,"Toplam  %d / 96"%g.completed.size(),15,grey)
- label(x+310,73,"Bölge    %d / 12"%cleared,18,mint,true)
+ label(x+30,98,"Toplam  %d / 128"%g.completed.size(),15,grey)
+ label(x+310,73,"Bölge    %d / 16"%cleared,18,mint,true)
  box(x+310,85,228,6,Color("29495b"),3)
- if cleared>0:box(x+310,85,19*cleared,6,mint,3)
+ if cleared>0:box(x+310,85,228.*cleared/16.,6,mint,3)
  btn(x+572,48,337,g.ZONES[g.zone]+"   ›","zone",true,50)
- for i in 12:
+ for i in g.Contract.TASKS.size():
   var px=x+25+(i%2)*451
-  var py=122+int(i/2)*87
-  var checked=(g.zone*12+i) in g.completed
-  var weather=2 if i==11 else g.weather_id
-  if g.job==-2 and g.task==i:active_card(px,py,436,78)
-  else:box(px,py,436,78,Color("12383e") if checked else Color("173548"))
-  label(px+16,py+31,g.Contract.TASKS[i],18,white,true)
+  var py=113+int(i/2)*70
+  var checked=g.Contract.completion_key(g.zone,i) in g.completed
+  var weather=2 if i==11 else (1 if i==15 else g.weather_id)
+  if g.job==-2 and g.task==i:active_card(px,py,436,66)
+  else:box(px,py,436,66,Color("12383e") if checked else Color("173548"))
+  label(px+16,py+25,g.Contract.TASKS[i],16,white,true)
   var tag=WEATHER[weather]
-  if i==7:tag="Süreli"
+  if i in [7,12,14]:tag="Süreli"
   elif i==10:tag="Hassas"
   elif i==5:tag="Yakıt sınırı"
-  badge(px+190,py+12,104,tag,gold if i in [5,7,10] else SKY_COLORS[weather])
-  label(px+16,py+60,g.Contract.HINTS[i],15,grey)
+  badge(px+193,py+6,104,tag,gold if i in [5,7,10] else SKY_COLORS[weather])
+  label(px+16,py+52,g.Contract.HINTS[i],13,grey)
   if checked:
-   box(px+306,py+11,119,56,Color("174e4d"),11)
-   checkmark(px+329,py+39)
-   label(px+347,py+45,"%d KR"%g.Contract.payout(i,g.zone,true),16,mint,true)
-   buttons.append([Rect2(px+306,py+11,119,56),"task"+str(i)])
-  else:btn(px+306,py+11,119,"%d KR"%g.Contract.payout(i,g.zone),"task"+str(i),true)
+   box(px+306,py+7,119,52,Color("174e4d"),11)
+   checkmark(px+329,py+33)
+   label(px+347,py+39,"%d KR"%g.Contract.payout(i,g.zone,true),16,mint,true)
+   buttons.append([Rect2(px+306,py+7,119,52),"task"+str(i)])
+  else:btn(px+306,py+7,119,"%d KR"%g.Contract.payout(i,g.zone),"task"+str(i),true,52)
  btn(x+25,h-115,433,"Kariyer","jobs")
  btn(x+479,h-115,433,"Hangar","home")
 
@@ -316,13 +318,18 @@ func flight():
    btn(w*.5-138,h-205,276,task.ACTIONS[g.task]+"  •  %d m"%distance,"drop",distance<=task.radius and not task.drop)
    label(w*.5,h-122,"Sarıyken dokun" if not task.drop else "Yük havada",16,white,true,1)
  if g.job==4:msg+="   %d / 900"%g.low_dist
+ if g.job==17:msg+="   %.1f / 2 sn"%g.hold_t
+ if g.job==19:msg+="   %.1f / 5 km"%(g.flying_dist/1000.)
+ if g.job==20:msg+="   %d / 2200"%g.low_dist
+ if g.job==21:msg+="   %.1f / 3 sn"%g.hold_t
+ if g.job==23 and g.summit_reached:msg="Zirve tamam • 1.350 km/sa hıza ulaş."
  if g.gate<g.gates.size():
   var d=g.gates[g.gate].position-f.pos
   msg+="     %d m"%d.length()
   var dir=wrapf(atan2(-d.x,-d.z)-f.heading,-PI,PI)
   msg+=("   ‹ " if dir>0 else "   › ")+str(int(absf(rad_to_deg(dir))))+"°"
  box(w*.5-345,94,690,46,Color('071a2cc2'))
- label(w*.5,124,msg,18,white,true,1)
+ label(w*.5,124,msg,clampi(int(18.*660./maxf(1.,bold.get_string_size(msg,0,-1,18).x)),13,18),white,true,1)
  var warn=g.alert
  if warn.id>=0:
   var severe=warn.id in [1,2,4,6]
@@ -369,9 +376,9 @@ func modal():
  if not pause and g.damage_note!="":label(x+311,y+144,g.damage_note,15,gold,true,1)
  label(x+311,y+216,"Uçuşu bitirirsen mesafe ödülünü alırsın." if pause else "+%d KR     /     Bakiye %d KR"%[g.earned,g.cash],18,mint,true,1)
  btn(x+31,y+253,272,"Yeniden uç","launch")
- btn(x+319,y+253,272,"Devam" if pause else ("Sıradaki görev" if g.win and g.job>=0 and g.job<15 else "Hangar"),"resume" if pause else ("next" if g.win and g.job>=0 and g.job<15 else "home"),true)
+ btn(x+319,y+253,272,"Devam" if pause else ("Sıradaki görev" if g.win and g.job>=0 and g.job<23 else "Hangar"),"resume" if pause else ("next" if g.win and g.job>=0 and g.job<23 else "home"),true)
  btn(x+31,y+330,272,"Uçuşu bitir" if pause else "Tekrarı izle","stop" if pause else "replay")
- if pause or (g.win and g.job>=0 and g.job<15):btn(x+319,y+330,272,"Hangar","home")
+ if pause or (g.win and g.job>=0 and g.job<23):btn(x+319,y+330,272,"Hangar","home")
  else:btn(x+319,y+330,272,"Atölye","garage")
 func _draw():
  w=size.x
@@ -417,7 +424,9 @@ func action(a):
   'sensitivity':g.touch_sensitivity=(g.touch_sensitivity+1)%3
   'fps':g.show_fps=not g.show_fps
   'home','fleet','garage','settings','jobs','contracts':
-   page=int(g.job>=8)
+   page=int(maxi(0,g.job)/8)
+   fleet_page=int(g.frame/6)
+   garage_page=0
    g.menu(a)
    g.save()
   'resume_profile':g.resume_profile()
@@ -445,7 +454,17 @@ func action(a):
     g.playback=0.
     g.camera_id=3
     g.state='replay'
-  'page':page=1-page
+  'page':page=(page+1)%3
+  'garage_page':
+   garage_page=1-garage_page
+   if g.motor_demo:
+    g.motor_demo=false
+    g.configure()
+  'fleet_page':
+   fleet_page=1-fleet_page
+   g.preview=fleet_page*6
+   g.confirm=false
+   g.configure()
   'free':
    g.job=-1
    g.menu()

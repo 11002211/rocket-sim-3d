@@ -55,12 +55,13 @@ func setup(index,mods):
  crash=""
  frame=index
  parts=mods.duplicate()
- jet=index>=5
- area=[27.,24.,22.,20.,18.,25.,30.,37.][frame]*(1.+parts[1]*.069)
- power=[0.,2160.,3200.,4900.,6900.,16900.,36500.,62700.][frame]*(1.+parts[0]*.16)
- drag=[.041,.077,.067,.049,.034,.026,.019,.016][frame]*(1.-parts[4]*.053)
- capacity=240.+parts[3]*80.
- mass=[385.,655.,790.,935.,1180.,2750.,4900.,7100.][frame]+parts[0]*17+parts[3]*18+parts[1]*10-parts[2]*21
+ while parts.size()<10:parts.append(0)
+ jet=index in [5,6,7,11]
+ area=[27.,24.,22.,20.,18.,25.,30.,37.,39.,17.,83.,35.][frame]*(1.+parts[1]*.069)
+ power=[0.,2160.,3200.,4900.,6900.,16900.,36500.,62700.,6500.,7400.,38500.,76100.][frame]*(1.+parts[0]*.16)
+ drag=[.041,.077,.067,.049,.034,.026,.019,.016,.052,.032,.044,.014][frame]*(1.-parts[4]*.053)
+ capacity=(650. if index==10 else 240.)+parts[3]*80.
+ mass=[385.,655.,790.,935.,1180.,2750.,4900.,7100.,1450.,805.,8650.,7600.][frame]+parts[0]*17+parts[3]*18+parts[1]*10-parts[2]*21
  if index==0:
   pos.y=460
   vel.z=-34
@@ -97,7 +98,10 @@ func touchdown(ground):
  var severe=11.5+parts[6]*.7
  damage_mode="fireball"
  if ground<=-11.9:
-  if skip_time<0. and speed>28. and bank<.35 and pitch>-.10 and touch_speed<5.5 and health>.18:
+  if frame==8 and speed<48. and bank<.28 and touch_speed<6.5:
+   damage_mode=""
+   vel.y=0.
+  elif skip_time<0. and speed>28. and bank<.35 and pitch>-.10 and touch_speed<5.5 and health>.18:
    skip_time=t
    skip_pos=Vector3(pos.x,-12.,pos.z)
    damage_mode="skip"
@@ -143,7 +147,7 @@ func step(dt,stick,ground,gust,mode):
  wind.y+=_thermal(clearance,safe)
  if fuel<=0 or health<.12:throttle=0
  rpm=move_toward(rpm,throttle,dt*(.31 if jet else .56))
- fuel=maxf(0.,fuel-rpm*dt/capacity)
+ fuel=maxf(0.,fuel-rpm*dt*(1.-.04*parts[9])/capacity)
  _suspension(dt)
  flap_position=move_toward(flap_position,1. if flaps else 0.,dt*.6)
  var kg=mass+fuel*capacity*.115
@@ -155,13 +159,18 @@ func step(dt,stick,ground,gust,mode):
  speed=sqrt(speed_squared)
  var course=atan2(air.y,maxf(.5,Vector2(air.x,air.z).length()))
  var agility=.78 if frame==0 else (.91 if frame<=2 else (1.09 if frame<=4 else .93))
+ if frame==9:agility=1.52
+ if frame==10:agility=.68
  var turn=(1.+parts[5]*.085+parts[2]*.034)*lerpf(1.,agility,.5 if safe else 1.)
  var input=stick
  var assist=clampf((speed-15.)/20.,0.,1.)
  var density=1.225*exp(-clampf(pos.y,0.,60000.)/8600.)
  var q=.5*density*speed_squared
  var load_factor=1./maxf(.32,cos(roll))
- stall_speed=sqrt(2.*kg*9.81*load_factor/(density*area*(1.56+.22*flap_position)))
+ var flap_lift=flap_position*(1.+.04*parts[7])
+ var braking=1.+.08*parts[7]
+ var avionics=1.+.03*parts[8]
+ stall_speed=sqrt(2.*kg*9.81*load_factor/(density*area*(1.56+.22*flap_lift)))
  var trim=clampf((kg*9.81/(maxf(q,1.)*area*maxf(.35,cos(roll)))-.31)/4.65,-.06,.135)
  var target=clampf(input.y*.56+trim,-.64,.72)
  if safe and not airborne:target=.138+input.y*.085
@@ -176,6 +185,7 @@ func step(dt,stick,ground,gust,mode):
   rates.y=-(input.x*.42+yaw*.23)*clampf(speed/9.,0.,1.)
  else:
   var authority=clampf(speed/maxf(1.,stall_speed),.24,1.)
+  if frame==9:rates.z*=1.52
   rates.z*=authority*(1.-.6*loss)
   rates.x*=lerpf(.55,1.,authority)
   rates.x-=loss*(1.21+maxf(0.,input.y)*.4)
@@ -205,6 +215,7 @@ func step(dt,stick,ground,gust,mode):
  var incidence=aoa/limit if aoa>=0 else -aoa/.33
  var slow=clampf((stall_speed-speed)/maxf(stall_speed,1.),0.,1.)
  risk=maxf(incidence,minf(1.15,.83+slow*1.45) if slow>0 and aoa>.13 else 0.) if airborne else 0.
+ risk/=avionics
  if not stall and airborne and (incidence>=1. or (slow>.22 and aoa>.11)):
   stall=true
   wing_drop=signf(roll) if absf(roll)>.07 else (-1. if wind.x>0 else 1.)
@@ -212,26 +223,27 @@ func step(dt,stick,ground,gust,mode):
  loss=move_toward(loss,1. if stall else 0.,dt*(1.64 if stall else 1.18))
  var mach=speed/340.
  var wave=0.
- if frame>=6:wave=smoothstep(.85,.965,mach)*(1.-smoothstep(.985,1.05,mach))
+ if jet and frame>=6:wave=smoothstep(.85,.965,mach)*(1.-smoothstep(.985,1.05,mach))
  var stall_buffet=maxf(smoothstep(.76,1.,risk),loss)
  buffet=lerpf(buffet,maxf(stall_buffet,wave*(.093 if safe else .14)),minf(1.,dt*7.))
- var cl=clampf(.31+aoa*4.65+.38*flap_position,-1.18,1.56+.22*flap_position)
+ var cl=clampf(.31+aoa*4.65+.38*flap_lift,-1.18,1.56+.22*flap_lift)
  cl*=1.-.74*loss
  var ground_effect=1.-smoothstep(.01,6.,clearance)
  var free_cl=cl
  if cl>0.:
   cl*=1.+ground_effect*(.14 if frame==0 else (.09 if jet else .115))
  var lift=q*area*cl*(.78+.22*health)
- var max_g=4.7+frame*.61
+ var max_g=[4.7,5.31,5.92,6.53,7.14,7.75,8.36,8.97,4.8,10.,4.4,9.6][frame]*avionics
  g=clampf(lift/(kg*9.81),-4.,max_g+2.)
- load_damage=move_toward(load_damage,clampf(g-max_g,0.,2.),dt*4.)
+ load_damage=move_toward(load_damage,clampf(g-max_g,0.,2.),dt*4./avionics)
  health-=dt*.09*load_damage
  var norm=air.normalized()
  var side=air.dot(basis.x)
  # Base induced drag on free-air lift so the cushion doesn't cancel its reduction.
  var induced=.049*free_cl*free_cl*(1.-.33*ground_effect)*(1.-.023*parts[2]-.012*parts[5])
- var drag_coeff=drag+induced+.058*flap_position+(.017*gear if frame>2 else 0.)+(.17 if brake else 0.)+.155*loss+.06*stall_buffet
+ var drag_coeff=drag+induced+.058*flap_position+(.017*gear if frame>2 else 0.)+(.17*braking if brake else 0.)+.155*loss+.06*stall_buffet
  var thrust=power*rpm*(.6+.4*health)/(1.+(0. if jet else speed*.009))
+ thrust*=1.+.05*parts[9]*smoothstep(.68,.95,rpm)
  thrust*=pow(density/1.225,.38 if jet else (.87 if frame<=2 else .71))
  drag_coeff+=wave*(.0068 if frame==6 else .0059)
  var acc=(f*thrust-norm*q*area*drag_coeff)/kg+Vector3.DOWN*9.81
@@ -243,7 +255,7 @@ func step(dt,stick,ground,gust,mode):
  else:
   acc-=basis.x*side*minf(6.,.9/dt)
   acc.y=maxf(0.,acc.y)
-  vel=vel.move_toward(Vector3.ZERO,dt*(7.1 if brake else .49))
+  vel=vel.move_toward(Vector3.ZERO,dt*(7.1*braking if brake else .49))
  if acc.y>.12 and not airborne and speed>11:
   airborne=true
   vel.y=.48
@@ -270,7 +282,7 @@ func step(dt,stick,ground,gust,mode):
   pos.y=floor_y
   airborne=vel.y>.32
   if not airborne:vel.y=0.
- if not airborne and ground<=-11.9:
+ if not airborne and ground<=-11.9 and frame!=8:
   crash="Suya çarptın"
   damage_mode="fireball"
  elif health<=0.:

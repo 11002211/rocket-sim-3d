@@ -1,7 +1,7 @@
 extends Node3D
 const Flight=preload("res://flight.gd")
-const TYPES=["Martı","Kırlangıç","Turna","Kuzgun","Alaca","Poyraz","Şimşek","Anka"]
-const ERAS=["Planör","Çift kanat","Radyal motor","Tek kanat","Yarış uçağı","Turbojet","Süpersonik","Delta jet"]
+const TYPES=["Martı","Kırlangıç","Turna","Kuzgun","Alaca","Poyraz","Şimşek","Anka","Kartal","Atmaca","Gergedan","Bora"]
+const ERAS=["Planör","Çift kanat","Radyal motor","Tek kanat","Yarış uçağı","Turbojet","Süpersonik","Delta jet","Amfibik","Akrobasi","Kargo jet","Hayalet jet"]
 const JOBS=[
  ["Yerden kesil","Pistten kalk ve yerden 35 m’yi aş.",500],
  ["İlk sefer","Havada 1.600 m’yi aş.",550],
@@ -18,12 +18,26 @@ const JOBS=[
  ["Jet çağı","Havada 620 km/sa hıza ulaş.",1600],
  ["Göğe doğru","1.200 m irtifaya tırman.",1800],
  ["Fırtına hattı","Fırtınada 4.500 m’yi aş, gövde %85’in üstünde kalsın.",1900],
- ["Ufuk çizgisi","Takımı topla. 3 sn en az 950 km/sa, dikey hız 6 m/sn altında.",2300]]
-const MIN_FRAME=[1,1,1,1,1,1,0,0,2,2,2,0,5,5,5,7]
-const COST=[0,0,1100,2100,3400,5200,7600,10800]
-const LABELS=["Motor","Kanat","Gövde","Depo","Kaplama","Kumanda","Amortisör"]
-const DESC=["Daha fazla itki • daha ağır","Alan artar • kanat genişler","Daha hafif iskelet","Ek yakıt • daha ağır","Daha az sürükleme","Daha hızlı tepki","Daha sert inişlere dayanır"]
+ ["Ufuk çizgisi","Takımı topla. 3 sn en az 950 km/sa, dikey hız 6 m/sn altında.",2300],
+ ["Liman devriyesi","Liman koridorundaki 4 halkadan geç.",1950],
+ ["Su üstü iniş","Kartal ile denize yumuşak in ve 2 sn süzül.",2400],
+ ["Akrobasi turu","Atmaca • 4 halka, en az 180 km/sa ve 30° yatış.",2700],
+ ["Ağır ikmal","Gergedan ile 5 km uç, en az %60 yakıt koru.",3100],
+ ["Kanyon koşusu","Yerden 60 m altında 2.200 m uç.",3400],
+ ["Ses duvarı","Takım kapalı, 3 sn 1.230 km/sa üstünde düz uç.",3800],
+ ["Fırtına köprüsü","Fırtınada 5 dağ halkası • Gövde %80 üstünde.",4200],
+ ["Zirve ve Mach","2.200 m’ye çık, ardından 1.350 km/sa hıza ulaş.",5000]]
+const MIN_FRAME=[1,1,1,1,1,1,0,0,2,2,2,0,5,5,5,7,3,8,9,10,9,7,10,11]
+const JOB_REGIONS=[0,0,1,0,3,0,2,0,3,1,4,0,5,1,6,7,2,2,0,5,3,7,1,1]
+const EXACT_FRAME=[17,18,19]
+const COST=[0,0,1100,2100,3400,5200,7600,10800,14500,18500,24000,32000]
+const LABELS=["Motor","Kanat","Gövde","Depo","Kaplama","Kumanda","Amortisör","Flap/Fren","Aviyonik","Enjektör"]
+const DESC=["Daha fazla itki • daha ağır","Alan artar • kanat genişler","Daha hafif iskelet","Ek yakıt • daha ağır","Daha az sürükleme","Daha hızlı tepki","Daha sert inişlere dayanır","Kısa iniş • güçlü fren","Daha hassas seyir & ikaz","Ek itki • az yakıt"]
 var world=preload("res://world.gd").new()
+const ExtendedAircraft=preload("res://aircraft_ext.gd")
+var aircraft_ext
+var extra_mounts
+var audio_profile={}
 var plane=preload("res://Swift.glb").instantiate()
 var cam=Camera3D.new()
 var hud=preload("res://hud.gd").new()
@@ -39,7 +53,7 @@ var can_resume=true
 var unlocked=0
 var fleet=[0,1]
 var frame=1
-var parts=[0,0,0,0,0,0,0]
+var parts=[0,0,0,0,0,0,0,0,0,0]
 var cash=450
 var best=0
 var stats=[]
@@ -61,6 +75,7 @@ var stick=Vector2.ZERO
 var sim_time=0.
 var flying_dist=0.
 var low_dist=0.
+var summit_reached=false
 var hold_t=0.
 var gear_warned=false
 var gate=0
@@ -323,7 +338,7 @@ func update_lamps():
  lamps.get_child(2).visible=phase>.65 and phase<.83
 
 func _ready():
- for j in 8:stats.append([0,0,0])
+ for j in TYPES.size():stats.append([0,0,0])
  load_state()
  add_child(world)
  add_child(plane)
@@ -405,6 +420,21 @@ func load_state():
  if c.load('user://aerion.cfg')!=OK:return
  for k in ['cash','unlocked','fleet','frame','parts','best','mode','preset','muted','stats','palette','weather_id','gyro','zone','completed','can_resume']:
   set(k,c.get_value('profile',k,get(k)))
+ if not parts is Array:parts=[]
+ if not palette is Array:palette=[]
+ if not stats is Array:stats=[]
+ parts.resize(LABELS.size())
+ palette.resize(TYPES.size())
+ stats.resize(TYPES.size())
+ for i in parts.size():
+  if not parts[i] is int:parts[i]=0
+  parts[i]=clampi(parts[i],0,5)
+ for i in TYPES.size():
+  if not palette[i] is int or palette[i]<0 or palette[i]>=PAINT.size():palette[i]=DEFAULT_PALETTE[i]
+  if not stats[i] is Array:stats[i]=[]
+  stats[i].resize(3)
+  for j in 3:
+   if not stats[i][j] is int:stats[i][j]=0
  for key in ["engine_volume","effects_volume","touch_sensitivity"]:
   var value=c.get_value("settings",key,get(key))
   if value is int:set(key,clampi(value,0,2 if key=="touch_sensitivity" else 100))
@@ -412,7 +442,10 @@ func load_state():
   var value=c.get_value("settings",key,get(key))
   if value is bool:set(key,value)
  var last_win=c.get_value("journal","final_complete",false)
- final_complete=last_win is bool and last_win
+ unlocked=clampi(unlocked,0,JOBS.size()-1)
+ final_complete=last_win is bool and last_win and unlocked==JOBS.size()-1
+ # The previous campaign ended at index 15.
+ if last_win is bool and last_win and unlocked==15:unlocked=16
  job=unlocked
 func save():
  var c=ConfigFile.new()
@@ -444,7 +477,8 @@ const PAINT=["a51f18","0e4874","236247","eaa325","26343e","e9dfbb","ff531b","146
 const LIVERY=["Mercan","Okyanus","Orman","Kehribar","Grafit","Fildişi","Volkan","Lagün","Bordo","Kutup","Lavanta","Kobalt","Fıstık","Bakır","Gece","Vişne","Buz","Karbon"]
 var preview=1
 var swatch=0
-var palette=[5,0,1,2,6,9,4,17]
+const DEFAULT_PALETTE=[5,0,1,2,6,9,4,17,16,3,6,4]
+var palette=DEFAULT_PALETTE.duplicate()
 var confirm=false
 var motor_demo=false
 var active_rotor
@@ -456,7 +490,7 @@ func part_cost(lv):
  return [220,460,820,1350,2100][clampi(lv,0,4)]
 
 func job_reward(n):
- var repeat_job=n<unlocked or (n==15 and final_complete)
+ var repeat_job=n<unlocked or (n==JOBS.size()-1 and final_complete)
  return int(JOBS[n][2]*.25) if repeat_job else JOBS[n][2]
 
 func price(i):
@@ -493,6 +527,22 @@ func configure():
  plane.visible=true
  plane.position=Vector3(0,1.425,0)
  plane.rotation=Vector3(.135,0,0)
+ if aircraft_ext:
+  aircraft_ext.free()
+  aircraft_ext=null
+ if extra_mounts:
+  extra_mounts.free()
+  extra_mounts=null
+ if idx>=8:
+  for child in plane.get_children():
+   if child is Node3D:child.visible=false
+  aircraft_ext=ExtendedAircraft.new()
+  plane.add_child(aircraft_ext)
+  var refs=aircraft_ext.build(idx,mods,Color(PAINT[color]))
+  air_fx.tip=refs.nav[1].position
+  target_gear=1.
+  set_weather(weather_id)
+  return
  var lv=mods[0]
  var rotor=["Prop","Prop","Rotor3","Rotor3","Rotor4","Rotor5"][lv]
  bind_rotor(rotor)
@@ -550,6 +600,9 @@ func configure():
      if purchased:highlight_surfaces.append([m,m.rim,m.albedo_color])
      finishes[key]=m
     p.set_surface_override_material(j,finishes[key])
+ extra_mounts=ExtendedAircraft.new()
+ plane.add_child(extra_mounts)
+ extra_mounts.attach_new_upgrades(extra_mounts,idx,mods)
  fittings.fit(idx,mods,Color(PAINT[color]))
  place_lamps(idx)
  if idx>=5:
@@ -589,6 +642,7 @@ func home_camera():
  if motor_demo:
   dist=6.6
   focus=Vector3(0,1.5,-1.5 if idx<5 else .7)
+ if idx>=8:dist*=[1.25,1.,1.68,1.28][idx-8]
  dist*=1.-.067*workshop_highlight()
  cam.position=focus+d*dist
  cam.position.y=maxf(.39,cam.position.y)
@@ -629,7 +683,7 @@ func resume_profile():
  fleet=[0,1,3]
  frame=3
  palette[3]=2
- parts=[4,0,0,0,0,0,0]
+ parts=[4,0,0,0,0,0,0,0,0,0]
  cash=1118
  job=3
  unlocked=3
@@ -637,11 +691,24 @@ func resume_profile():
  menu()
  save()
  toast("Kuzgun hazır   •   4. görev açıldı")
+func job_weather(n):
+ if n in [7,11,16,17,18,19,20,21,23]:return 0
+ if n in [5,10,14,22]:return 2
+ if n in [8,9]:return 1
+ return weather_id
+
 func launch():
+ summit_reached=false
  hold_t=0.
  gear_warned=false
  if job==6:
   frame=0
+ elif job in EXACT_FRAME and frame!=MIN_FRAME[job]:
+  toast("Bu görev için %s gerekiyor" % TYPES[MIN_FRAME[job]])
+  return
+ elif job==21 and frame in [8,9,10]:
+  toast("Ses duvarı için Anka veya Bora gerekiyor")
+  return
  elif job>=0 and frame<MIN_FRAME[job]:
   toast("En az %s gerekiyor" % TYPES[MIN_FRAME[job]])
   return
@@ -649,7 +716,7 @@ func launch():
  sound.start_flight()
  for g in gates:g.queue_free()
  gates.clear()
- if job>=0:world.sector([0,0,1,0,3,0,2,0,3,1,4,0,5,1,6,7][job])
+ if job>=0:world.sector(JOB_REGIONS[job])
  else:world.sector(zone)
 
  if frame==0 and job==-2:frame=1
@@ -670,8 +737,22 @@ func launch():
   # Start the unpowered glide downwind, keeping the launch speed and altitude.
   f.heading=PI
   f.vel.z=absf(f.vel.z)
+ if job>=0:set_weather(job_weather(job))
+ if job in [16,17]:
+  f.airborne=true
+  prev_air=true
+  if job==17:
+   f.pos=Vector3(-1650,26,480)
+   f.vel.z=-32.
+   f.pitch=-.04
+   f.flaps=true
+   f.throttle=.24
+   target_gear=0.
+  else:
+   f.pos=Vector3(-520,102,480)
+   f.vel.z=-maxf(55.,sqrt(f.mass*9.81/(f.area*.62))*1.38)
+   f.pitch=0.
  if job in [7,11]:
-  set_weather(0)
   f.pos=Vector3(0,54,875)
   f.vel.z=-maxf(32.,sqrt(f.mass*9.81/(f.area*.62))*1.38)
   f.airborne=true
@@ -683,14 +764,13 @@ func launch():
   add_child(contract)
   contract.begin(self)
   if task==11:set_weather(2)
- if job in [5,10,14]:set_weather(2)
- if job in [8,9]:set_weather(1)
- if job in [3,5,9]:
-  for i in (4 if job==9 else 3):
+ if job in [3,5,9,16,18,22]:
+  var count={3:3,5:3,9:4,16:4,18:4,22:5}[job]
+  for i in count:
    var g=MeshInstance3D.new()
    g.mesh=TorusMesh.new()
-   g.mesh.inner_radius=41.
-   g.mesh.outer_radius=43.
+   g.mesh.inner_radius=20. if job==18 else 41.
+   g.mesh.outer_radius=g.mesh.inner_radius+2.
    g.rotation.x=PI/2
    var m=StandardMaterial3D.new()
    m.shading_mode=BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -698,8 +778,21 @@ func launch():
    g.material_override=m
    add_child(g)
    var z=-200-i*346
-   var x=0 if job==3 else [0,52,-36,-150][i]
+   var x=0
+   match job:
+    5,9:x=[0,52,-36,-150][i]
+    16:
+     x=[-530,-615,-710,-790][i]
+     z=-190-475*i
+    18:
+     x=[0,96,-78,64][i]
+     z=-510-425*i
+    22:
+     x=[0,90,210,100,-65][i]
+     z=-480-630*i
    g.position=Vector3(x,maxf(world.height(x,z)+70,57+i*41),z)
+   if job==16:g.position.y=94.+i*6.
+   if job==22:g.position.y=maxf(world.height(x,z)+140.,125.+i*100.)
    gates.append(g)
  sync_camera(.1,true)
  toast("Gaz tam • Kalkış için sağ çubuğu yukarı it" if not f.airborne else 'Burnu hafif aşağıda tut')
@@ -737,19 +830,21 @@ func finish(reason,ok=false):
  stats[frame][2]+=int(not f.crash.is_empty())
  earned=mini(240,int(flying_dist*.035)) if ok else 0
  if ok and contract:
-  var key=contract.zone*12+contract.kind
+  var key=Contract.completion_key(contract.zone,contract.kind)
   var repeated=key in completed
   earned+=contract.reward(repeated)
   if not repeated:completed.append(key)
  elif ok and job>=0:
   earned+=job_reward(job)
-  unlocked=mini(15,maxi(unlocked,job+1))
+  unlocked=mini(JOBS.size()-1,maxi(unlocked,job+1))
  cash+=earned
  save()
 func mission(dt):
  if f.airborne:
   flying_dist+=f.vel.length()*dt
-  if f.agl>8 and f.agl<45:low_dist+=f.vel.length()*dt
+  if job==20:
+   if f.agl<60.:low_dist+=f.vel.length()*dt
+  elif f.agl>8 and f.agl<45:low_dist+=f.vel.length()*dt
  if f.crash!='':
   finish(f.crash)
   return
@@ -770,8 +865,14 @@ func mission(dt):
   0:done=f.agl>35
   1:done=flying_dist>1600
   2:done=f.pos.y>=260
-  3,5,9:
-   if gate<gates.size() and f.pos.distance_to(gates[gate].position)<41:
+  3,5,9,16,18,22:
+   if job==22 and f.health<=.8:
+    finish("Gövde dayanımı %80’e düştü")
+    return
+   var eligible=job<16 or f.airborne
+   if job==18:eligible=eligible and f.speed*3.6>=180. and absf(f.roll)>=PI/6.
+   if job==22:eligible=eligible and world.storm>=.8
+   if eligible and gate<gates.size() and f.pos.distance_to(gates[gate].position)<gates[gate].mesh.inner_radius:
     gates[gate].visible=false
     gate+=1
     done=gate==gates.size()
@@ -782,18 +883,34 @@ func mission(dt):
    if prev_air and not f.airborne:
     done=absf(f.pos.x)<15 and absf(f.pos.z)<650 and (job==7 or f.touch_speed<3.8)
     if not done:finish('Pist dışı veya sert iniş')
-  8,15:
-   var gear_down=job==15 and f.gear>.2
+  8,15,21:
+   var gear_down=job!=8 and f.gear>.2
    if gear_down and f.airborne and not gear_warned:
     toast("İniş takımını topla")
     gear_warned=true
    var steady=f.airborne and absf(f.vel.y)<6 and f.speed*3.6>=(210 if job==8 else 950)
+   if job==21:steady=steady and f.speed*3.6>1230. and absf(f.roll)<.18
    hold_t=hold_t+dt if steady and not gear_down else 0.
    done=hold_t+1e-6>=(2.5 if job==8 else 3.)
   10:done=f.pos.y>=400
   12:done=f.speed*3.6>=620 and f.airborne
   13:done=f.pos.y>=1200
   14:done=flying_dist>4500 and f.health>.85
+  17:
+   var afloat=not f.airborne and world.height(f.pos.x,f.pos.z)<=-11.9 and f.speed>1.
+   hold_t=hold_t+dt if afloat and f.touch_speed<6.5 else 0.
+   done=hold_t+1e-6>=2.
+  19:
+   if f.fuel<.60:
+    finish("Yakıt %60’ın altına düştü")
+    return
+   done=flying_dist>=5000.
+  20:done=low_dist>=2200.
+  23:
+   if f.airborne and summit_reached:done=f.speed*3.6>=1350.
+   elif f.airborne and f.pos.y>=2200.:
+    summit_reached=true
+    toast("Zirveye ulaştın • 1.350 km/sa hıza çık")
  prev_air=f.airborne
  if done:finish("Görev tamamlandı",true)
 func update_gauges(dt,snap=false):
@@ -841,6 +958,10 @@ func animate_aircraft(dt):
  plane.position.y+=sin(sim_time*87)*vib-f.compression-.078*touchdown
  plane.rotate_object_local(Vector3.BACK,f.buffet*.024*sin(sim_time*36))
  plane.rotate_object_local(Vector3.RIGHT,.0026*wing_load)
+ if aircraft_ext:
+  aircraft_ext.animate(f,dt,camera_id==1)
+  return
+ if extra_mounts:extra_mounts.animate(f,dt,false)
  if frame==0:
   # Small load response about the wing root without modifying the shared mesh.
   sail.rotation.x=sail_rest.basis.get_euler().x+.017*wing_load+.005*sin(sim_time*5.8)*minf(1.,absf(wing_load))
@@ -975,7 +1096,9 @@ func _process(dt):
  notify_left-=dt
  if state in ['home','garage','fleet','jobs','settings','contracts','paintshop']:
   home_camera()
- if motor_demo and state=='garage':active_rotor.rotate_z(dt*2.)
+ if motor_demo and state=='garage':
+  if aircraft_ext:aircraft_ext.animate(f,dt,false)
+  else:active_rotor.rotate_z(dt*2.)
  if state=='fly' and job==-1:
   if events%6==0:world.weather(.5+.46*cos(f.t*.011+(PI if weather_id==1 else 0.)),[0.,0.,.85][weather_id])
  if state=='impact':notify_left=0.
@@ -985,7 +1108,18 @@ func _process(dt):
  if state!='pause':
   update_lamps()
   world.tick(dt,cam.position,f.wind if f.wind.length_squared()>.01 else Vector3(.8,0,.25))
- sound.update(f,state=='fly',camera_id==1,world.storm)
+ # Reuse the existing eight sound profiles without changing the simulation index.
+ var source=f
+ if f.frame>=8:
+  audio_profile.frame=[2,4,3,7][f.frame-8]
+  audio_profile.jet=f.jet
+  audio_profile.speed=f.speed
+  audio_profile.rpm=f.rpm
+  audio_profile.airborne=f.airborne
+  audio_profile.buffet=f.buffet
+  audio_profile.g=f.g
+  source=audio_profile
+ sound.update(source,state=='fly',camera_id==1,world.storm)
  hud.queue_redraw()
 func _notification(what):
  if what==NOTIFICATION_WM_GO_BACK_REQUEST and state!="home":
@@ -1344,9 +1478,11 @@ void fragment(){
   var count=8+2*g.preset
   if trail or turn:remaining=(count+1)*period
   else:remaining-=dt
-  var twin=g.frame==7
-  anchors[0]=g.plane.to_global(left_mouth if twin else jet_outlet) if trail else Vector3.INF
-  anchors[1]=g.plane.to_global(right_mouth) if trail and twin else Vector3.INF
+  var twin=g.frame in [7,11]
+  var left=g.aircraft_ext.nozzles[0].position if g.frame==11 else left_mouth
+  var right=g.aircraft_ext.nozzles[1].position if g.frame==11 else right_mouth
+  anchors[0]=g.plane.to_global(left if twin else jet_outlet) if trail else Vector3.INF
+  anchors[1]=g.plane.to_global(right) if trail and twin else Vector3.INF
   anchors[2]=g.plane.to_global(tip*MIRROR) if turn else Vector3.INF
   anchors[3]=g.plane.to_global(tip) if turn else Vector3.INF
   trail_dt-=dt
@@ -1392,7 +1528,7 @@ void fragment(){
   var interval=INTERVAL[g.preset]
   if g.f.health<.45:damaged_engine(g,dt,interval)
   elif g.frame>=1 and g.frame<=4:propeller(g,dt,interval)
-  if g.frame>=6:transonic(g,dt)
+  if g.f.jet and g.frame>=6:transonic(g,dt)
   flight_trails(g,dt,interval)
   surface_wake(g,dt,interval)
   move_pool(cards,dt,g.cam.position,false)
