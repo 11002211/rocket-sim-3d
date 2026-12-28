@@ -6,6 +6,16 @@ var cars=[]
 var region=0
 var quality=2
 var woods=[]
+var ambient=ProceduralSkyMaterial.new()
+
+func set_quality(value):
+ quality=value
+ for node in woods:
+  node.visibility_range_end=forest_range()
+
+func forest_range():
+ return [620.,920.,1400.,1750.,2200.][quality] if OS.has_feature("mobile") else [620.,920.,1400.,1950.,3000.][quality]
+
 var rng=RandomNumberGenerator.new()
 var dome
 var solar=DirectionalLight3D.new()
@@ -49,6 +59,7 @@ func part(p,size,c,rot=Vector3.ZERO,shape=0):
 func beam(a,b,w,c):
  var d=b-a
  part((a+b)*.5,Vector3(w,w,d.length()),c,Basis.looking_at(d.normalized(),Vector3.UP if abs(d.normalized().y)<.99 else Vector3.RIGHT).get_euler())
+var pine_meshes={}
 func flush(parent=self):
  for item in batches.values():
   var mesh
@@ -60,7 +71,8 @@ func flush(parent=self):
     mesh.rings=0
     mesh.height=1.
    2:
-    mesh=pine()
+    if not pine_meshes.has(item[1]):pine_meshes[item[1]]=pine()
+    mesh=pine_meshes[item[1]]
    3:
     mesh=SphereMesh.new()
     mesh.height=1.
@@ -68,7 +80,8 @@ func flush(parent=self):
     mesh.rings=5
   var surface=material(item[1])
   if item[0]==2:surface.cull_mode=BaseMaterial3D.CULL_DISABLED
-  if mesh is ArrayMesh:mesh.surface_set_material(0,surface)
+  if mesh is ArrayMesh:
+   if not mesh.surface_get_material(0):mesh.surface_set_material(0,surface)
   else:mesh.material=surface
   var mm=MultiMesh.new()
   mm.transform_format=MultiMesh.TRANSFORM_3D
@@ -79,7 +92,7 @@ func flush(parent=self):
   node.multimesh=mm
   if item[0]==2 or item[1]=="544633":
    woods.append(node)
-   node.visibility_range_end=[620.,920.,1400.,1950.,3000.][quality]
+   node.visibility_range_end=forest_range()
    node.visibility_range_end_margin=70.
   parent.add_child(node)
  batches.clear()
@@ -99,21 +112,62 @@ func terrain():
    if i*j!=0:
     for idx in [k-l-1,k-l,k,k-l-1,k,k-1]:st.add_index(idx)
  st.generate_normals()
- for sea in [false,true]:
-  var inst=MeshInstance3D.new()
-  if sea:
-   inst.mesh=PlaneMesh.new()
-   inst.mesh.size=Vector2.ONE*16000
-   inst.position.y=-12
-  else:inst.mesh=st.commit()
-  var mat=ShaderMaterial.new()
-  mat.shader=preload('res://land.gdshader')
-  mat.set_shader_parameter('grain',grain)
-  mat.set_shader_parameter('sea',sea)
-  mat.set_shader_parameter('zone',region)
-  inst.material_override=mat
-  inst.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-  add_child(inst)
+ # Slice after normal generation to keep shared edges identical.
+ var data=st.commit_to_arrays()
+ # SurfaceTool reindexes vertices in first-use order. Recover the grid
+ # from the original triangle corners before slicing into tiles.
+ var order:PackedInt32Array=data[Mesh.ARRAY_INDEX]
+ for attr in [Mesh.ARRAY_VERTEX,Mesh.ARRAY_NORMAL]:
+  var src:PackedVector3Array=data[attr]
+  var grid=PackedVector3Array()
+  grid.resize(l*l)
+  for row in l:
+   var offset=maxi(row-1,0)*(l-1)*6
+   grid[row*l]=src[order[offset+(0 if row==0 else 5)]]
+   for col in range(1,l):
+    grid[row*l+col]=src[order[offset+(1 if row==0 else 2)]]
+    offset+=6
+  data[attr]=grid
+ var land=ground_material(false)
+ var indices=PackedInt32Array()
+ const SIDE=70
+ for row in SIDE:
+  for col in SIDE:
+   var k=row*(SIDE+1)+col
+   indices.append_array(PackedInt32Array([k,k+1,k+SIDE+2,k,k+SIDE+2,k+SIDE+1]))
+ for z0 in range(0,l-1,SIDE):
+  for x0 in range(0,l-1,SIDE):
+   var tile=ArrayMesh.new()
+   var arrays=[]
+   arrays.resize(Mesh.ARRAY_MAX)
+   for attr in [Mesh.ARRAY_VERTEX,Mesh.ARRAY_NORMAL]:
+    var values=PackedVector3Array()
+    for row in SIDE+1:
+     var start=(z0+row)*l+x0
+     values.append_array(data[attr].slice(start,start+SIDE+1))
+    arrays[attr]=values
+   arrays[Mesh.ARRAY_INDEX]=indices
+   tile.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,arrays)
+   ground_instance(tile,land)
+ var ocean=PlaneMesh.new()
+ ocean.size=Vector2.ONE*16000
+ ground_instance(ocean,ground_material(true)).position.y=-12
+
+func ground_material(sea):
+ var mat=ShaderMaterial.new()
+ mat.shader=preload('res://land.gdshader')
+ mat.set_shader_parameter('grain',grain)
+ mat.set_shader_parameter('sea',sea)
+ mat.set_shader_parameter('zone',region)
+ return mat
+
+func ground_instance(mesh,mat):
+ var inst=MeshInstance3D.new()
+ inst.mesh=mesh
+ inst.material_override=mat
+ inst.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+ add_child(inst)
+ return inst
 var obstacles=[]
 var scenery={}
 func obstacle(p,half,msg):
@@ -354,7 +408,6 @@ func _ready():
  solar.directional_shadow_split_2=.2
  solar.directional_shadow_split_3=.48
  var sky=Sky.new()
- var ambient=ProceduralSkyMaterial.new()
  ambient.sky_top_color=Color('4778a5')
  ambient.sky_horizon_color=Color('c2d5e4')
  ambient.ground_bottom_color=Color('665439')
@@ -391,6 +444,16 @@ func weather(day,rain):
  env.ambient_light_energy=.26+.13*day
  env.fog_density= .00047+rain*.0013
  env.fog_light_color=Color('ffbba1').lerp(Color('bfd4e3'),day).lerp(Color('697c8a'),rain)
+ # ProceduralSkyMaterial reads the same DirectionalLight3D as the dome.
+ var horizon=Color(.96,.68,.46).lerp(Color(.84,.89,.91),day)
+ var zenith=Color(.082,.16,.30).lerp(Color(.052,.246,.46),day)
+ var overcast=Color(.28,.35,.43)
+ sky_mat.set_shader_parameter("horizon",Vector3(horizon.r,horizon.g,horizon.b))
+ sky_mat.set_shader_parameter("zenith",Vector3(zenith.r,zenith.g,zenith.b))
+ sky_mat.set_shader_parameter("overcast",Vector3(overcast.r,overcast.g,overcast.b))
+ ambient.sky_top_color=zenith.lerp(overcast,rain*.52)
+ ambient.sky_horizon_color=horizon.lerp(overcast,rain*.52)
+ ambient.ground_horizon_color=ambient.sky_horizon_color
  sky_mat.set_shader_parameter('sun',s)
  sky_mat.set_shader_parameter('daylight',day)
  sky_mat.set_shader_parameter('storm',rain)
@@ -427,7 +490,17 @@ func pine():
    for v in [apex,e+r*w*.28,e-r*w*.28,p,e-r*w*.28,e+r*w*.28]:
     st.set_normal((Vector3.UP*.66+d).normalized())
     st.add_vertex(v)
- return st.commit()
+ # Retain every third branch at distance via Godot mesh LOD.
+ var arrays=st.commit_to_arrays()
+ var full=PackedInt32Array()
+ var far_indices=PackedInt32Array()
+ for i in arrays[Mesh.ARRAY_VERTEX].size():
+  full.append(i)
+  if (i/18)%3==0:far_indices.append(i)
+ arrays[Mesh.ARRAY_INDEX]=full
+ var tree=ArrayMesh.new()
+ tree.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,arrays,[],{0.023:far_indices})
+ return tree
 func sector(i):
  if i==region:return
  region=i

@@ -10,6 +10,7 @@ void vertex(){
 }
 void fragment(){
  vec2 q=UV-0.5;
+ if(dot(q,q)>.25){discard;}
  vec2 v=UV*.142+vec2(seed,age*.062);
  float billow=.64*texture(noise_tex,v).r+.28*texture(noise_tex,v*2.3).r+.08*texture(noise_tex,v*6.2).r;
  float mask=1.-smoothstep(.09,.47,length(q)+.47*(billow-.49));

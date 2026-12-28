@@ -70,12 +70,38 @@ var gyro=false
 var events=0
 var target_gear=1.
 var blades=[]
+var burner
+var glass_surfaces=[]
+func bind_aircraft_surfaces():
+ burner=plane.get_node("Burner")
+ for node in plane.get_children():
+  if node is MeshInstance3D and node.mesh:
+   for slot in node.mesh.get_surface_count():
+    var mat=node.mesh.surface_get_material(slot)
+    if mat and mat.resource_name=="Glass":
+     glass_surfaces.append([node,slot])
+
+func set_glass_override(material:Material):
+ for surface in glass_surfaces:
+  surface[0].set_surface_override_material(surface[1],material)
+
+func bind_rotor(rotor):
+ active_rotor=plane.get_node(rotor)
+ for blade in blades:
+  blade.mesh=active_rotor.mesh
+  blade.position=active_rotor.position
+
+func update_burner():
+ burner.visible=frame==7 and f.rpm>.86
+ burner.scale.z=1.+.046*sin(sim_time*80.)
+
 func _ready():
  for j in 8:stats.append([0,0,0])
  load_state()
  add_child(world)
  add_child(plane)
  prepare_surfaces()
+ bind_aircraft_surfaces()
  var prop=plane.get_node("Prop")
  for j in 7:
   var ghost=MeshInstance3D.new()
@@ -142,12 +168,13 @@ func toast(msg):
  notify_left=2.6
 func apply_settings():
  var vp=get_viewport()
- vp.scaling_3d_scale=[.48,.59,.72,.87,1.][preset] if OS.has_feature("mobile") else [.57,.71,.9,1.,1.][preset]
- vp.msaa_3d=[0,0,1,1,2][preset]
- world.quality=preset
- for node in world.woods:node.visibility_range_end=[620.,920.,1400.,1950.,3000.][preset]
+ var mobile=OS.has_feature("mobile")
+ vp.scaling_3d_scale=[.46,.55,.64,.71,.78][preset] if mobile else [.57,.71,.9,1.,1.][preset]
+ vp.msaa_3d=[0,0,0,1,1][preset] if mobile else [0,0,1,1,2][preset]
+ world.set_quality(preset)
  world.solar.shadow_enabled=preset>0
- world.solar.directional_shadow_max_distance=[35,67,115,170,225][preset]
+ if preset>0:
+  world.solar.directional_shadow_max_distance=([0,55,85,112,145] if mobile else [0,67,115,170,225])[preset]
  Engine.max_fps=30 if preset<=2 and OS.has_feature("mobile") else 60
 func set_weather(i):
  world.weather([.84,.07,.54][i],[0.,0.,.88][i])
@@ -178,7 +205,7 @@ func configure():
  plane.rotation=Vector3(.135,0,0)
  var lv=mods[0]
  var rotor=["Prop","Prop","Rotor3","Rotor3","Rotor4","Rotor5"][lv]
- active_rotor=plane.get_node(rotor)
+ bind_rotor(rotor)
  for p in plane.get_children():
   var n=str(p.name)
   p.visible=false
@@ -421,9 +448,7 @@ func animate_aircraft(dt):
   blade.scale=prop.scale
  var displays=[f.fuel,f.speed/90.,f.pos.y/1100.,f.rpm,(f.vel.y+22.)/44.]
  for j in 5:plane.get_node('Needle'+str(j)).rotation.z=2.44-clampf(displays[j],0.,1.)*4.88
- var burn=plane.get_node('Burner')
- burn.visible=frame==7 and f.rpm>.86
- burn.scale.z=1.+.046*sin(sim_time*80.)
+ update_burner()
  plane.get_node('Pilot').rotation.z=-f.control.x*.32
  plane.get_node('Elevator').rotation.x=f.control.y*.41
  plane.get_node('Rudder').rotation.y=-f.control.x*.4

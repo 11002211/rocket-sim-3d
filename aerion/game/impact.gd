@@ -71,7 +71,9 @@ func start(g):
  g.plane.visible=false
  var quad=QuadMesh.new()
  quad.size=Vector2.ONE
- for i in (51 if g.preset>1 else 26):
+ var cards=51 if g.preset>1 else 26
+ if OS.has_feature("mobile"):cards=32 if g.preset>1 else 18
+ for i in cards:
   var p=MeshInstance3D.new()
   p.mesh=quad
   p.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
