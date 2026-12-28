@@ -729,7 +729,7 @@ func _process(dt):
  if state=='impact':notify_left=0.
  if state!='pause':
   update_lamps()
-  world.tick(dt,cam.position,Vector3(3,0,1))
+  world.tick(dt,cam.position,f.wind if f.wind.length_squared()>.01 else Vector3(.8,0,.25))
  sound.update(f,not muted and state=='fly',camera_id==1)
  hud.queue_redraw()
 func _notification(what):
