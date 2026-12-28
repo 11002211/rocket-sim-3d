@@ -1,0 +1,379 @@
+extends Control
+var game
+var buttons=[]
+var held={}
+var pointers={}
+var font=ThemeDB.fallback_font
+var bold=FontVariation.new()
+var w=1200.
+var h=800.
+var ink=Color('0b202d')
+var panel=Color('0d202ded')
+var white=Color('f6f5eb')
+var grey=Color('b7cace')
+var gold=Color('ffb43e')
+var mint=Color('7de1c1')
+var page=0
+func _ready():
+ set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+ bold.base_font=font
+ bold.variation_embolden=.65
+ mouse_filter=MOUSE_FILTER_IGNORE
+func box(x,y,width,height,c,r=12):
+ var style=StyleBoxFlat.new()
+ style.bg_color=c
+ style.set_corner_radius_all(r)
+ draw_style_box(style,Rect2(x,y,width,height))
+func label(x,y,t,sz=18,c=white,heavy=false,align=0):
+ var face=bold if heavy else font
+ var pos=Vector2(x,y)
+ if align!=0:pos.x-=face.get_string_size(str(t),0,-1,sz).x*align*.5
+ draw_string(face,pos,str(t),0,-1,sz,c)
+func btn(x,y,width,title,action,hot=false,height=56):
+ box(x,y,width,height,gold if hot else Color('173348f5'),11)
+ label(x+width/2,y+height/2+6,title,17,ink if hot else white,true,1)
+ buttons.append([Rect2(x,y,width,height),action])
+func shade(top):
+ for i in 70:
+  var a=1.-i/70.
+  draw_rect(Rect2(0,i*4 if top else h-i*4-4,w,4),Color(.017,.061,.115,.84*a*a))
+func logo():
+ for s in [-1,1]:
+  for j in 3:
+   var p=Vector2(69+s*7,34+8*j)
+   draw_colored_polygon(PackedVector2Array([p,p+Vector2((32-j*7)*s,-4),p+Vector2((26-j*7)*s,2),p+Vector2(0,5)]),gold)
+ draw_colored_polygon(PackedVector2Array([Vector2(69,23),Vector2(76,48),Vector2(69,58),Vector2(62,48)]),gold)
+ label(120,53,"A E R I O N",29,white,true)
+func topbar():
+ shade(true)
+ logo()
+ label(w-227,49,"%s  KR"%game.cash,20,gold,true,2)
+ btn(w-200,17,164,"Ayarlar","settings",false,51)
+func home():
+ topbar()
+ shade(false)
+ var g=game
+ box(29,87,261,103,Color("081d2c8c"))
+ label(43,116,"0%d    /    %s"%[g.frame+1,g.ERAS[g.frame].to_upper()],16,gold,true)
+ label(40,168,g.TYPES[g.frame],46,white,true)
+ var y=h-134
+ box(31,y,w-62,111,panel,18)
+ btn(47,y+23,139,"Filo","fleet",false,65)
+ btn(196,y+23,144,"Atölye","garage",false,65)
+ draw_line(Vector2(362,y+21),Vector2(362,y+90),Color('385262'),2)
+ label(387,y+36,"GÖREV %02d     /     %s KR"%[g.job+1,g.JOBS[g.job][2]] if g.job>=0 else ("KEŞİF" if g.job==-1 else g.ZONES[g.zone].to_upper()),15,gold,true)
+ label(386,y+72,g.JOBS[g.job][0] if g.job>=0 else ("Serbest uçuş" if g.job==-1 else g.Contract.TASKS[g.task]),22,white,true)
+ btn(w-445,y+23,165,"Görevler","jobs",false,65)
+ btn(w-270,y+23,221,"UÇUŞA BAŞLA   ›","launch",true,65)
+ box(w*.5-234,h-183,468,36,Color("081d2c8c"))
+ label(w*.5,h-157,"Sürükle ve döndür    •    İki parmakla yakınlaştır",16,white,false,1)
+func garage():
+ var g=game
+ box(22,20,455,h-40,panel,18)
+ label(47,69,"Atölye",32,white,true)
+ label(449,65,"%d KR"%g.cash,21,gold,true,2)
+ for j in 7:
+  var y=97+j*76
+  var lv=g.parts[j]
+  label(47,y+21,g.LABELS[j]+"   "+str(lv)+"/5",20,white,true)
+  label(47,y+45,g.DESC[j],15,grey)
+  for k in 5:box(48+46*k,y+55,40,4,gold if k<lv else Color('334d5f'),2)
+  var cost=150*(lv+1)
+  btn(313,y+3,139,"Tam" if lv>=5 else "+  %s KR"%cost,"part"+str(j),lv<5 and cost<=g.cash,54)
+ btn(47,h-137,186,"Boya değiştir","paint")
+ btn(247,h-137,204,"Tamam","home",true)
+ label(48,h-46,"%.0f kg    /    %.1f m²    /    %.0f N"%[g.f.mass,g.f.area,g.f.power],17,mint,true)
+func fleet():
+ var g=game
+ box(20,20,427,h-40,panel,18)
+ label(44,67,"Filo",32,white,true)
+ label(420,65,"%s KR"%g.cash,19,gold,true,2)
+ for j in 8:
+  var y=94+j*72
+  label(47,y+22,"%02d   %s"%[j+1,g.TYPES[j]],20,gold if g.frame==j else white,true)
+  label(48,y+46,g.ERAS[j],16,grey)
+  btn(265,y,155,"Seçildi" if j==g.frame else ("Seç" if j in g.fleet else "%d KR"%g.COST[j]),"type"+str(j),j==g.frame,53)
+ label(46,h-105,"%.1f km   •   %d sn   •   %d kaza"%[g.stats[g.frame][1]/1000.,g.stats[g.frame][0],g.stats[g.frame][2]],17,mint)
+ btn(43,h-87,379,"Hangara dön","home",true,50)
+func jobs():
+ var g=game
+ var x=w*.5-463
+ box(x,23,926,h-46,panel,20)
+ label(x+31,78,"Uçuş defteri",34,white,true)
+ label(x+890,74,"REKOR   /   %.2f km"%(g.best/1000.),18,mint,true,2)
+ for j in 8:
+  var n=j+page*8
+  var y=100+j*68
+  box(x+24,y,877,62,Color('20475a') if n==g.job else Color('132e40'))
+  var col=grey if n>g.unlocked else white
+  label(x+44,y+39,"%02d"%(n+1),18,gold,true)
+  label(x+95,y+39,g.JOBS[n][0],19,col,true)
+  label(x+306,y+38,g.JOBS[n][1],16,col)
+  if n<=g.unlocked:btn(x+783,y+6,111,"Seçildi" if n==g.job else "Seç","job"+str(n),n==g.job,50)
+  else:label(x+843,y+38,'Kilitli',16,grey,true,1)
+ btn(x+24,h-113,188,"1 – 8" if page else "9 – 16","page")
+ btn(x+228,h-113,269,"Serbest uçuş","free")
+ btn(x+517,h-113,189,"Sözleşmeler","contracts",true)
+ btn(x+719,h-113,182,"Hangar","home")
+func contracts():
+ var g=game
+ var x=w*.5-470
+ box(x,28,940,h-56,panel,18)
+ label(x+28,83,"Sözleşmeler    /    %d · 96"%g.completed.size(),26,white,true)
+ btn(x+572,48,337,g.ZONES[g.zone]+"   ›","zone",true,50)
+ for i in 12:
+  var px=x+25+(i%2)*451
+  var py=122+int(i/2)*87
+  box(px,py,436,78,Color('173548'))
+  label(px+18,py+32,g.Contract.TASKS[i],20,white,true)
+  label(px+18,py+61,g.Contract.HINTS[i],15,grey)
+  var checked=(g.zone*12+i) in g.completed
+  btn(px+306,py+11,119,"Bitti" if checked else "%d KR"%(440+i*85+g.zone*39),"task"+str(i),not checked)
+ btn(x+25,h-115,433,"Kariyer","jobs")
+ btn(x+479,h-115,433,"Hangar","home")
+func settings():
+ var x=w*.5-345
+ var g=game
+ box(x,29,690,h-58,panel,17)
+ label(x+31,87,"Uçuş ayarları",32,white,true)
+ var lines=[
+  ["Görüntü",["Ekonomik","Dengeli","Yüksek","Ultra","Sinematik"][g.preset],"quality"],
+  ["Pilot yardımı",["Kolay","Sportif","Serbest"][g.mode],"mode"],
+  ["Gökyüzü",["Gündüz","Gün batımı","Fırtına"][g.weather_id],"weather"],
+  ["Motor ve rüzgâr","Kapalı" if g.muted else "Açık","mute"],
+  ["Eğimle kontrol","Açık" if g.gyro else "Kapalı","gyro"],
+  ["Serbest uçuş bölgesi",g.ZONES[g.zone],"zone"]]
+ for i in lines.size():
+  var row=lines[i]
+  var y=102+i*69
+  label(x+35,y+36,row[0],22)
+  btn(x+341,y,314,row[1]+"   ›",row[2])
+ label(x+34,565,"Sağ çubuk yukarı → tırmanış   •   Sol sürgü → gaz",18,mint)
+ label(x+34,604,"WASD / oklar   •   Shift / Ctrl gaz   •   C kamera   •   F flap",17,grey)
+ label(x+34,638,"Q / E dümen   •   Boşluk gaz kes   •   Esc duraklat",17,grey)
+ btn(x+33,h-118,624,"Kaydet ve dön","home",true,61)
+func flight():
+ var g=game
+ var f=g.f
+ if g.world.storm>.2:
+  for j in 95:
+   var p=Vector2(fposmod(j*97.-g.sim_time*350.,w),fposmod(j*j*45.+g.sim_time*1080,h))
+   draw_line(p,p+Vector2(-6,19),Color(1.,1.,1.,.24),1.4)
+ shade(true)
+ btn(26,20,81,"II","pause")
+ var fields=[["HIZ","%d km/sa"%(f.speed*3.6)],["YERDEN","%d m"%f.agl],["İRTİFA","%d m"%f.pos.y],["YOL","%.2f km"%(g.flying_dist/1000.)],["YÜK","%.1f G"%f.g],["YAKIT","%d %%"%(f.fuel*100.)]]
+ for i in fields.size():
+  var x=143+i*(w-326)/6.
+  label(x,37,fields[i][0],14,grey,true)
+  label(x,69,fields[i][1],23,white,true)
+ btn(w-165,20,141,"Kamera","camera")
+ var msg=g.JOBS[g.job][1] if g.job>=0 else "Serbest uçuş    /    "+g.TYPES[g.frame]
+ if g.contract and not g.contract.done:
+  var task=g.contract
+  msg=task.status(g)
+  if task.ACTIONS[g.task]!="":
+   var distance=task.error(g).length()
+   btn(w*.5-138,h-205,276,task.ACTIONS[g.task]+"  •  %d m"%distance,"drop",distance<=task.radius and not task.drop)
+   label(w*.5,h-122,"Sarıyken dokun" if not task.drop else "Yük havada",16,white,true,1)
+ if g.job==4:msg+="   %d / 450"%g.low_dist
+ if g.gate<g.gates.size():
+  var d=g.gates[g.gate].position-f.pos
+  msg+="     %d m"%d.length()
+  var dir=wrapf(atan2(-d.x,-d.z)-f.heading,-PI,PI)
+  msg+=("   ‹ " if dir>0 else "   › ")+str(int(absf(rad_to_deg(dir))))+"°"
+ box(w*.5-345,94,690,46,Color('071a2cc2'))
+ label(w*.5,124,msg,18,white,true,1)
+ if f.stall or f.agl>8 and f.vel.y<-5 and f.agl<40:
+  box(w*.5-186,160,372,43,Color('b0291b'))
+  label(w*.5,189,"STALL  /  Burnu indir" if f.stall else "ALÇAK İRTİFA",19,white,true,1)
+ var c=Vector2(w-158,h-164)
+ draw_circle(c,111,Color('041e315d'))
+ draw_arc(c,111,0,TAU,80,Color('f0fbffad'),2,true)
+ for i in 4:
+  var v=Vector2.RIGHT.rotated(i*PI/2)
+  draw_line(c+v*86,c+v*104,white,3)
+ draw_circle(c+g.stick*Vector2(88,-88),35,Color('ffffffaa'))
+ draw_circle(c+g.stick*Vector2(88,-88),12,ink)
+ box(35,h-336,96,294,Color('081c2ac6'),22)
+ label(83,h-304,"GAZ",16,grey,true,1)
+ box(77,h-281,12,184,Color('49616c'),6)
+ box(77,h-97-f.throttle*184,12,f.throttle*184,gold,6)
+ box(49,h-109-f.throttle*184,68,24,white,6)
+ label(83,h-58,"%d %%"%(100*f.throttle),17,white,true,1)
+ btn(150,h-105,121,"Fren","brake",f.brake)
+ btn(285,h-105,121,"Flap","flaps",f.flaps)
+ if g.frame>=5:btn(422,h-105,152,"İniş takımı","gear",f.gear>.5)
+ if f.t>1.:label(w-35,111,"%d FPS"%Engine.get_frames_per_second(),15,white,true,2)
+ if f.airborne and f.health<.92:label(32,116,"Gövde %d %%"%(100*f.health),17,gold,true)
+func modal():
+ var g=game
+ var pause=g.state=='pause'
+ var x=w*.5-311
+ var y=h*.5-208
+ draw_rect(Rect2(0,0,w,h),Color('03111f77'))
+ box(x,y,622,416,panel,22)
+ label(x+311,y+55,g.TYPES[g.frame].to_upper()+"   /   UÇUŞ KAYDI",16,gold,true,1)
+ label(x+311,y+119,"Duraklatıldı" if pause else g.result,34,white,true,1)
+ label(x+311,y+169,"%.2f km      •      %d m tepe      •      %d sn"%[g.flying_dist/1000.,g.f.peak,g.f.t],20,grey,false,1)
+ label(x+311,y+216,"Uçuşu bitirirsen mesafe ödülünü alırsın." if pause else "+%d KR     /     Bakiye %d KR"%[g.earned,g.cash],18,mint,true,1)
+ btn(x+31,y+253,272,"Yeniden uç","launch")
+ btn(x+319,y+253,272,"Devam" if pause else ("Sıradaki görev" if g.win and g.job>=0 and g.job<15 else "Hangar"),"resume" if pause else ("next" if g.win and g.job>=0 and g.job<15 else "home"),true)
+ btn(x+31,y+330,272,"Uçuşu bitir" if pause else "Tekrarı izle","stop" if pause else "replay")
+ btn(x+319,y+330,272,"Hangar","home")
+func _draw():
+ w=size.x
+ h=size.y
+ buttons.clear()
+ match game.state:
+  'home':home()
+  'garage':garage()
+  'fleet':fleet()
+  'jobs':jobs()
+  'contracts':contracts()
+  'settings':settings()
+  'fly':flight()
+  'end','pause':modal()
+  'replay':
+   btn(w-187,26,155,"Geri","end")
+   label(38,60,"TEKRAR    /    0.8×",18,gold,true)
+ if game.notify_left>0 and game.state not in ['end','pause']:
+  box(w/2-270,219,540,45,Color('071a2cdf'))
+  label(w/2,249,game.notice,17,mint,true,1)
+func release():
+ held.clear()
+ pointers.clear()
+ game.stick=Vector2.ZERO
+func action(a):
+ var g=game
+ match a:
+  'home','fleet','garage','settings','jobs','contracts':
+   page=int(g.job>=8)
+   g.menu(a)
+   g.save()
+  'launch':g.launch()
+  'drop':
+   if g.contract:g.contract.execute(g)
+  'pause':
+   release()
+   g.state='pause'
+  'resume':g.state='fly'
+  'stop':
+   g.state='fly'
+   g.finish("Uçuş bitti")
+  'next':
+   g.job+=1
+   g.menu()
+  'end':g.state='end'
+  'replay':
+   if g.timeline.size()>0:
+    g.playback=0.
+    g.camera_id=3
+    g.state='replay'
+  'page':page=1-page
+  'free':
+   g.job=-1
+   g.menu()
+  'quality':
+   g.preset=(g.preset+1)%5
+   g.apply_settings()
+  'mode':g.mode=(g.mode+1)%3
+  'mute':g.muted=not g.muted
+  'gyro':g.gyro=not g.gyro
+  'zone':
+   g.zone=(g.zone+1)%8
+   g.world.sector(g.zone)
+  'weather':
+   g.weather_id=(g.weather_id+1)%3
+   g.set_weather(g.weather_id)
+  'paint':
+   g.paint=(g.paint+1)%5
+   g.configure()
+   g.save()
+  'brake':g.f.brake=not g.f.brake
+  'flaps':g.f.flaps=not g.f.flaps
+  'gear':
+   if g.f.airborne:g.target_gear=1.-g.target_gear
+  'camera':
+   g.camera_id=(g.camera_id+1)%5
+   g.sync_camera(.1,true)
+  _:
+   if a.begins_with("task"):
+    g.job=-2
+    g.task=int(a.substr(4))
+    g.menu()
+   elif a.begins_with("job"):
+    g.job=int(a.substr(3))
+    g.menu()
+   elif a.begins_with("type"):
+    var i=int(a.substr(4))
+    if i not in g.fleet:
+     if g.cash<g.COST[i]:
+      g.toast("Yetersiz kredi")
+      return
+     g.cash-=g.COST[i]
+     g.fleet.append(i)
+    g.frame=i
+    g.configure()
+    g.save()
+   elif a.begins_with("part"):
+    var i=int(a.substr(4))
+    var price=150*(g.parts[i]+1)
+    if g.parts[i]<5 and g.cash>=price:
+     g.cash-=price
+     g.parts[i]+=1
+     g.configure()
+     g.save()
+    else:g.toast("Seviye sınırı veya yetersiz kredi")
+func _input(e):
+ var g=game
+ if e is InputEventJoypadButton and e.pressed:
+  if e.button_index==JOY_BUTTON_START:action("pause" if g.state=='fly' else ("resume" if g.state=='pause' else "launch"))
+  if g.state=="fly" and e.button_index==JOY_BUTTON_Y:action('camera')
+  return
+ if e is InputEventKey and e.pressed and not e.echo:
+  if e.keycode==KEY_ESCAPE:
+   action("pause" if g.state=="fly" else ("resume" if g.state=="pause" else "home"))
+  if e.keycode==KEY_ENTER and g.state=="home":action('launch')
+  if g.state=="fly":
+   if e.keycode==KEY_B:action('drop')
+   if e.keycode==KEY_C:action("camera")
+   if e.keycode==KEY_F:action("flaps")
+   if e.keycode==KEY_G and g.frame>=5:action("gear")
+  return
+ if not (e is InputEventScreenTouch or e is InputEventScreenDrag or e is InputEventMouseButton or e is InputEventMouseMotion):return
+ var id=e.index if e is InputEventScreenTouch or e is InputEventScreenDrag else -1
+ var p=e.position
+ if e is InputEventMouseButton and e.button_index in [4,5]:
+  if e.pressed:g.radius=clampf(g.radius+(1 if e.button_index==5 else -1),4,22)
+  return
+ if e is InputEventScreenTouch or e is InputEventMouseButton:
+  if not e.pressed:
+   if held.get(id)=='stick':g.stick=Vector2.ZERO
+   held.erase(id)
+   pointers.erase(id)
+   return
+  for b in buttons:
+   if b[0].has_point(p):
+    action(b[1])
+    buttons.clear()
+    return
+  held[id]='orbit'
+  if g.state=='fly':
+   if p.x<150 and p.y>h-365:held[id]='gas'
+   elif p.x>w-312 and p.y>h-324:held[id]='stick'
+  pointers[id]=p
+ if not held.has(id):return
+ var diff=p-pointers[id]
+ match held[id]:
+  'stick':g.stick=((p-Vector2(w-158,h-164))*Vector2(1,-1)/88.).limit_length()
+  'gas':
+   g.f.throttle=clampf((h-97-p.y)/184.,0.,1.)
+   g.f.brake=false
+  'orbit':
+   if held.size()==2 and g.state!='fly':
+    for other in held:
+     if id!=other:g.radius=clampf(g.radius+(pointers[other].distance_to(pointers[id])-pointers[other].distance_to(p))*.022,4,24)
+   else:
+    g.orbit-=diff.x*.007
+    g.elevation=clampf(g.elevation+diff.y*.005,-.085,1.39)
+ pointers[id]=p
