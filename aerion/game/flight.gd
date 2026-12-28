@@ -45,6 +45,7 @@ var flaps=false
 var brake=false
 var yaw=0.
 var jet=false
+var _strut_velocity=0.
 func setup(index,mods):
  frame=index
  parts=mods.duplicate()
@@ -61,24 +62,61 @@ func setup(index,mods):
   pitch=-.04
 func orientation():
  return Basis.from_euler(Vector3(pitch,heading,roll))
+
+func _suspension(dt):
+ # Implicit spring and damper, with a small rebound travel beyond neutral.
+ if compression==0. and _strut_velocity==0.:return
+ var frequency=17.+.65*parts[6]
+ var damping=2.*frequency*(.46+.066*parts[6])
+ var stiffness=frequency*frequency
+ _strut_velocity=(_strut_velocity-dt*stiffness*compression)/(1.+dt*(damping+dt*stiffness))
+ compression=clampf(compression+dt*_strut_velocity,-.028,.27)
+ if absf(compression)<.0001 and absf(_strut_velocity)<.002:
+  compression=0.
+  _strut_velocity=0.
+
+func _thermal(clearance,safe):
+ if not airborne:return 0.
+ var low=1.-smoothstep(15.,185.,clearance)
+ if frame!=0 and low<=0.:return 0.
+ var wave=sin(pos.x*.013+pos.z*.008+t*.41)
+ var ripple=sin(pos.z*.026-pos.x*.019+t*1.13)
+ var rise=.86*wave+.31*ripple if frame==0 else 0.
+ var fade=smoothstep(.5,10.,clearance)*(.14 if safe else 1.)
+ return fade*(rise+low*(.25*wave+.21*ripple))
+
 func step(dt,stick,ground,gust,mode):
+ if not is_finite(dt) or dt<=0.:return
+ if not pos.is_finite() or not vel.is_finite() or not gust.is_finite() or not stick.is_finite() or not is_finite(ground):
+  crash='Uçuş kesildi'
+  return
+ if not is_finite(yaw) or not is_finite(throttle) or not omega.is_finite():
+  crash='Uçuş kesildi'
+  return
+ var safe=mode==0
+ var clearance=maxf(0.,pos.y-ground-1.52+.68*sin(pitch))
  t+=dt
  wind=gust
+ wind.y+=_thermal(clearance,safe)
  if fuel<=0 or health<.12:throttle=0
  rpm=move_toward(rpm,throttle,dt*(.31 if jet else .56))
  fuel=maxf(0.,fuel-rpm*dt/capacity)
- compression=move_toward(compression,0.,dt*.54)
+ _suspension(dt)
  flap_position=move_toward(flap_position,1. if flaps else 0.,dt*.6)
  var kg=mass+fuel*capacity*.115
  var air=vel-wind*(1. if airborne else 0.)
- speed=air.length()
+ var speed_squared=air.length_squared()
+ if not is_finite(speed_squared):
+  crash='Uçuş kesildi'
+  return
+ speed=sqrt(speed_squared)
  var course=atan2(air.y,maxf(.5,Vector2(air.x,air.z).length()))
- var safe=mode==0
- var turn=1.+parts[5]*.085
+ var agility=.78 if frame==0 else (.91 if frame<=2 else (1.09 if frame<=4 else .93))
+ var turn=(1.+parts[5]*.085+parts[2]*.034)*lerpf(1.,agility,.5 if safe else 1.)
  var input=stick
  var assist=clampf((speed-15.)/20.,0.,1.)
- var q=.6125*exp(-maxf(0,pos.y)/8600.)*speed*speed
- var density=1.225*exp(-maxf(0,pos.y)/8600.)
+ var density=1.225*exp(-clampf(pos.y,0.,60000.)/8600.)
+ var q=.5*density*speed_squared
  var load_factor=1./maxf(.32,cos(roll))
  stall_speed=sqrt(2.*kg*9.81*load_factor/(density*area*(1.56+.22*flap_position)))
  var trim=clampf((kg*9.81/(maxf(q,1.)*area*maxf(.35,cos(roll)))-.31)/4.65,-.06,.135)
@@ -90,21 +128,29 @@ func step(dt,stick,ground,gust,mode):
  if mode==2:rates=Vector3(input.y*1.27-(pitch-course-trim)*.91,0,-input.x*2.1)
  if not airborne:
   rates.z=-roll*6
-  rates.x=(.135-clampf(speed/30.,0.,1.)*.077+maxf(input.y,0.)*.135-pitch)*4.
- rates.y=9.81*tan(clampf(roll,-1.29,1.29))/maxf(17.,speed)-yaw*.43
- if not airborne:rates.y=-input.x*.42*clampf(speed/9.,0.,1.)
- if airborne:
+  var dive=.052*smoothstep(0.,14.,speed) if brake else 0.
+  rates.x=(.135-clampf(speed/30.,0.,1.)*.077+maxf(input.y,0.)*.135-dive-pitch)*4.
+  rates.y=-(input.x*.42+yaw*.23)*clampf(speed/9.,0.,1.)
+ else:
   var authority=clampf(speed/maxf(1.,stall_speed),.24,1.)
   rates.z*=authority*(1.-.6*loss)
   rates.x*=lerpf(.55,1.,authority)
   rates.x-=loss*(1.21+maxf(0.,input.y)*.4)
   rates.z+=wing_drop*loss*(.94 if safe else 1.71)
+  # Positive heading is left. A right roll initially pulls the nose left.
+  var coordinated=9.81*tan(clampf(roll,-1.29,1.29))/maxf(17.,speed)
+  var slip=clampf(air.dot(orientation().x)/maxf(speed,6.),-.65,.65)
+  var adverse=(.116 if frame==0 else (.041 if jet else .082))*(.44 if safe else 1.)
+  var rudder=clampf(yaw,-1.,1.)*(.26 if safe else .43)*authority
+  var restoring=clampf(speed*.006,.11,1.18)*slip
+  rates.y=coordinated-rudder-restoring-adverse*clampf(omega.z,-1.8,1.8)
+  rates.y-=(omega.y-coordinated)*(.32 if safe else .18)
   rates.y+=loss*wing_drop*.28
   if not jet and mode!=0:rates.z+=rpm*.036*(1.-assist)
   rates.z+=wind.y*.017
-  rates.y-=air.dot(orientation().x)*.006
+  rates.z*=1.+.018*parts[5]+.012*parts[2]
 
- omega=omega.lerp(rates,clampf(dt*turn*(4.4+assist*2.),0,1))
+ omega=omega.lerp(rates,1.-exp(-dt*turn*(4.4+assist*2.)))
  pitch=clampf(pitch+omega.x*dt,-1.36,1.36)
  roll=wrapf(roll+omega.z*dt,-PI,PI)
  heading+=omega.y*dt
@@ -121,10 +167,17 @@ func step(dt,stick,ground,gust,mode):
   wing_drop=signf(roll) if absf(roll)>.07 else (-1. if wind.x>0 else 1.)
  if not airborne or (incidence<.69 and speed>stall_speed*.81):stall=false
  loss=move_toward(loss,1. if stall else 0.,dt*(1.64 if stall else 1.18))
- buffet=lerpf(buffet,maxf(smoothstep(.76,1.,risk),loss),minf(1.,dt*7.))
+ var mach=speed/340.
+ var wave=0.
+ if frame>=6:wave=smoothstep(.85,.965,mach)*(1.-smoothstep(.985,1.05,mach))
+ var stall_buffet=maxf(smoothstep(.76,1.,risk),loss)
+ buffet=lerpf(buffet,maxf(stall_buffet,wave*(.093 if safe else .14)),minf(1.,dt*7.))
  var cl=clampf(.31+aoa*4.65+.38*flap_position,-1.18,1.56+.22*flap_position)
  cl*=1.-.74*loss
- var ground_effect=1.-smoothstep(.01,6.,agl)
+ var ground_effect=1.-smoothstep(.01,6.,clearance)
+ var free_cl=cl
+ if cl>0.:
+  cl*=1.+ground_effect*(.14 if frame==0 else (.09 if jet else .115))
  var lift=q*area*cl*(.78+.22*health)
  var max_g=4.7+frame*.61
  g=clampf(lift/(kg*9.81),-4.,max_g+2.)
@@ -132,22 +185,33 @@ func step(dt,stick,ground,gust,mode):
  health-=dt*.09*load_damage
  var norm=air.normalized()
  var side=air.dot(basis.x)
- var drag_coeff=drag+.049*cl*cl*(1.-.33*ground_effect)+.058*flap_position+(.017*gear if frame>2 else 0.)+(.17 if brake else 0.)+.155*loss+.06*buffet
+ # Base induced drag on free-air lift so the cushion doesn't cancel its reduction.
+ var induced=.049*free_cl*free_cl*(1.-.33*ground_effect)*(1.-.023*parts[2]-.012*parts[5])
+ var drag_coeff=drag+induced+.058*flap_position+(.017*gear if frame>2 else 0.)+(.17 if brake else 0.)+.155*loss+.06*stall_buffet
  var thrust=power*rpm*(.6+.4*health)/(1.+(0. if jet else speed*.009))
- var mach=speed/340.
- drag_coeff+=.005*exp(-pow((mach-1.)/.145,2.))
+ thrust*=pow(density/1.225,.38 if jet else (.87 if frame<=2 else .71))
+ drag_coeff+=wave*(.0068 if frame==6 else .0059)
  var acc=(f*thrust-norm*q*area*drag_coeff)/kg+Vector3.DOWN*9.81
  acc+=(u-norm*u.dot(norm)).normalized()*g*9.81
- acc-=basis.x*side*(1.9 if airborne else 6.)
- if not airborne:
+ if airborne:
+  var side_coeff=1.06 if frame==0 else (1.32 if jet else 1.64)
+  var side_rate=q*area*side_coeff/(kg*maxf(speed,3.))
+  acc-=basis.x*side*minf(side_rate,.9/dt)
+ else:
+  acc-=basis.x*side*minf(6.,.9/dt)
   acc.y=maxf(0.,acc.y)
   vel=vel.move_toward(Vector3.ZERO,dt*(7.1 if brake else .49))
  if acc.y>.12 and not airborne and speed>11:
   airborne=true
   vel.y=.48
  impact=vel
- vel+=acc*dt
- pos+=vel*dt
+ var next_vel=vel+acc*dt
+ var next_pos=pos+next_vel*dt
+ if not is_finite(next_vel.length_squared()) or not next_pos.is_finite():
+  crash='Uçuş kesildi'
+  return
+ vel=next_vel
+ pos=next_pos
  var floor_y=ground+1.52-4.4*sin(minf(.0,pitch))*.1-.68*sin(pitch)
  agl=maxf(0.,pos.y-floor_y)
  if not airborne and agl>.55:airborne=true
@@ -155,7 +219,8 @@ func step(dt,stick,ground,gust,mode):
   if airborne:
    impact=vel
    touch_speed=absf(vel.y)
-   compression=minf(.24,touch_speed*.041)
+   compression=minf(.24,compression+touch_speed*.008)
+   _strut_velocity=minf(6.5,touch_speed*1.18)
 
    if ground<=-11.9:crash='Suya çarptın'
    elif abs(roll)>.38 or pitch<-.21 or gear<.88:crash='Gövde hasarı'
@@ -163,7 +228,7 @@ func step(dt,stick,ground,gust,mode):
    if crash:return
    else:
     health-=maxf(0.,touch_speed-2.6)*.067
-    if touch_speed>3.7:vel.y=touch_speed*.24
+    if touch_speed>3.7:vel.y=touch_speed*(.24-.036*parts[6])
   pos.y=floor_y
   airborne=vel.y>.32
   if not airborne:vel.y=0.
