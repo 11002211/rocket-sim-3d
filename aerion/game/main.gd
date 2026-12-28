@@ -34,6 +34,7 @@ var completed=[]
 var task=0
 var state='home'
 var job=0
+var can_resume=true
 var unlocked=0
 var fleet=[0,1]
 var frame=1
@@ -45,8 +46,8 @@ var mode=0
 var preset=2
 var muted=false
 var camera_id=0
-var orbit=2.34
-var elevation=.174
+var orbit=.96
+var elevation=.242
 var radius=11.9
 var stick=Vector2.ZERO
 var sim_time=0.
@@ -63,7 +64,6 @@ var timeline=[]
 var playback=0.
 var prev_air=false
 var weather_id=0
-var paint=0
 const ZONES=["Çam Vadisi","Kar Sırtı","Kıyı Şeridi","Bozkır","Kuleler","Kum Denizi","Adalar","Buz Burnu"]
 var zone=0
 var gyro=false
@@ -97,6 +97,8 @@ func _ready():
  hud.game=self
  add_child(hud)
  add_child(sound)
+ alert=preload("res://alerts.gd").new()
+ add_child(alert)
  apply_settings()
  world.sector(zone)
  configure()
@@ -127,12 +129,12 @@ func prepare_surfaces():
 func load_state():
  var c=ConfigFile.new()
  if c.load('user://aerion.cfg')!=OK:return
- for k in ['cash','unlocked','fleet','frame','parts','best','mode','preset','muted','stats','paint','weather_id','gyro','zone','completed']:
+ for k in ['cash','unlocked','fleet','frame','parts','best','mode','preset','muted','stats','palette','weather_id','gyro','zone','completed','can_resume']:
   set(k,c.get_value('profile',k,get(k)))
  job=unlocked
 func save():
  var c=ConfigFile.new()
- for k in ['cash','unlocked','fleet','frame','parts','best','mode','preset','muted','stats','paint','weather_id','gyro','zone','completed']:
+ for k in ['cash','unlocked','fleet','frame','parts','best','mode','preset','muted','stats','palette','weather_id','gyro','zone','completed','can_resume']:
   c.set_value('profile',k,get(k))
  if c.save('user://aerion.cfg')!=OK:toast('Kayıt yazılamadı')
 func toast(msg):
@@ -145,73 +147,135 @@ func apply_settings():
  world.quality=preset
  for node in world.woods:node.visibility_range_end=[620.,920.,1400.,1950.,3000.][preset]
  world.solar.shadow_enabled=preset>0
- world.solar.directional_shadow_max_distance=[35,48,79,115,165][preset]
+ world.solar.directional_shadow_max_distance=[35,67,115,170,225][preset]
  Engine.max_fps=30 if preset<=2 and OS.has_feature("mobile") else 60
 func set_weather(i):
  world.weather([.84,.07,.54][i],[0.,0.,.88][i])
+const PAINT=["a51f18","0e4874","236247","eaa325","26343e","e9dfbb","ff531b","146470","562637","e3e6ed","655487","155cb4","90ad3e","b46930","323268","9c1849","63bccc","1e2024"]
+const LIVERY=["Mercan","Okyanus","Orman","Kehribar","Grafit","Fildişi","Volkan","Lagün","Bordo","Kutup","Lavanta","Kobalt","Fıstık","Bakır","Gece","Vişne","Buz","Karbon"]
+var preview=1
+var swatch=0
+var palette=[5,0,1,2,6,9,4,17]
+var confirm=false
+var motor_demo=false
+var active_rotor
+var alert
+var breakdown
+var damage_note=""
+var at_impact=[]
+func price(i):
+ return 90+35*(i%6)
 func configure():
+ var idx=preview if state=='fleet' else frame
+ var color=swatch if state=='paintshop' else palette[idx]
  f=Flight.new()
- f.setup(frame,parts)
+ var mods=parts.duplicate()
+ if motor_demo and state=='garage':mods[0]=mini(5,mods[0]+1)
+ if idx==0:mods[0]=0
+ f.setup(idx,mods)
+ plane.visible=true
  plane.position=Vector3(0,1.425,0)
  plane.rotation=Vector3(.135,0,0)
+ var lv=mods[0]
+ var rotor=["Prop","Prop","Rotor3","Rotor3","Rotor4","Rotor5"][lv]
+ active_rotor=plane.get_node(rotor)
  for p in plane.get_children():
-  p.visible=true
-  if str(p.name).begins_with('Blur'):p.visible=false
-  if str(p.name).begins_with('Needle'):p.visible=frame<5
-  match p.name:
-   'Glide':p.visible=frame==0
-   'Radial','Prop':p.visible=frame>0 and frame<5
-   'Cowl':p.visible=frame in [2,4]
-   'Canopy':p.visible=frame==4
-   'Fairing':p.visible=frame in [3,4]
-   'Upper','Mark','Mark_001','Mark.001':p.visible=frame in [1,2]
-   'Lower','Port','Starboard':p.visible=frame in [1,2]
-   'Mono':p.visible=frame in [0,3,4]
-   'JetHull','Twin','Tint','Delta':p.visible=frame>=5
-   'Keel','Tail','Elevator','Rudder':p.visible=frame<5
-   'Burner':p.visible=false
-   'Fin':p.visible=frame>=6
-   'Tank':p.visible=parts[3]>0
-   'Pilot':p.visible=frame<5 and frame!=4
-  if p.name=='Delta':p.scale.z=[1.,1.,1.,1.,1.,.72,.88,1.][frame]
-  if p.name=='Twin':p.scale.x=.77 if frame==5 else 1.
-  if p.name in ['Upper','Lower','Mono','Delta','Fin']:
-   p.scale.x=(1.+parts[1]*.069)*(1.34 if frame==0 else 1.)
-  if p.name in ['Port','Starboard']:p.position.x=sign(p.position.x)*3.18*(1.+parts[1]*.069)
-  if p is MeshInstance3D and not str(p.name).begins_with('Blur'):
+  var n=str(p.name)
+  p.visible=false
+  match n:
+   'Cockpit':p.visible=idx<5
+   'Keel','Upper','Lower','Port','Starboard','Tail','Mark','Mark_001','Mark.001':p.visible=idx==1
+   'Elevator','Rudder':p.visible=idx in [1,3,4]
+   'Radial':p.visible=idx>0 and idx<5
+   'Cowl':p.visible=idx in [2,4]
+   'Canopy':p.visible=idx==4
+   'Fairing':p.visible=idx in [3,4]
+   'JetHull','Twin','Delta','Fin':p.visible=idx==7
+   'Tint':p.visible=idx>=5
+   'Tank':p.visible=parts[3]>0 and idx>0
+   'Pilot':p.visible=idx<4
+   'Struts','Wheel0','Wheel1':p.visible=idx!=0
+   'Wheel2':p.visible=true
+  if n==rotor:p.visible=idx>0 and idx<5
+  if n.begins_with('Body') or n.begins_with('Span'):p.visible=n.ends_with(str(idx))
+  if n.begins_with("Needle"):p.visible=idx<5
+  if n.begins_with('Motor'):p.visible=idx in [1,2,3,4] and int(n.right(1))<=lv
+  if n.begins_with('Boost'):p.visible=idx>=5 and int(n.right(1))<=lv
+  if n in ['Upper','Lower','Delta','Fin','Mark','Mark_001'] or n.begins_with('Span'):
+   p.scale.x=1.+mods[1]*.069
+  if n in ['Port','Starboard']:p.position.x=sign(p.position.x)*3.18*(1.+mods[1]*.069)
+  if p.visible and p is MeshInstance3D:
    for j in p.mesh.get_surface_count():
     var mat=p.mesh.surface_get_material(j)
-    if mat and mat.resource_name=='Lacquer':
+    if not mat:continue
+    if mat.resource_name=='Lacquer' or (mat.resource_name=='Alloy' and idx>=5 and n in ['JetHull','Delta','Body5','Body6','Span5','Span6','Twin']):
      var m=mat.duplicate()
-     m.albedo_color=Color(['ac231b','12496b','326344','db8419','252831'][paint])
-     m.roughness=.69-parts[4]*.065
+     m.albedo_color=Color(PAINT[color])
+     m.roughness=.67-mods[4]*.057
+     if idx>=5:m.metallic=.36
      p.set_surface_override_material(j,m)
- plane.get_node("Prop").scale=Vector3.ONE*(1.+parts[0]*.017)
+ active_rotor.scale=Vector3.ONE*(1.+lv*.014)
+ active_rotor.rotation.z=.42
  target_gear=1.
  plane.get_node('Struts').scale.y=1.
  for j in 3:plane.get_node('Wheel'+str(j)).position.y=-1.16 if j<2 else -.55
  set_weather(weather_id)
 func home_camera():
- var focus=Vector3(0,1.72,.55 if frame<5 else -.1)
+ var idx=preview if state=='fleet' else frame
+ var focus=Vector3(0,1.74,.47 if idx<5 else -.12)
  var d=Vector3(sin(orbit)*cos(elevation),sin(elevation),cos(orbit)*cos(elevation))
- cam.position=focus+d*radius
+ var side=state in ['garage','fleet','paintshop']
+ var dist=radius*(1.22 if idx==0 else 1.)*(1.14 if side else 1.)
+ if motor_demo:
+  dist=6.6
+  focus=Vector3(0,1.5,-1.5 if idx<5 else .7)
+ cam.position=focus+d*dist
  cam.position.y=maxf(.39,cam.position.y)
  cam.fov=46
  cam.look_at(focus)
- if state in ['garage','fleet']:cam.position-=cam.basis.x*1.87
+ if side:cam.position-=cam.basis.x*dist*.237
+func clear_wreck():
+ if breakdown:
+  breakdown.queue_free()
+  breakdown=null
+ alert.reset()
+ plane.visible=true
 func clear_contract():
+ clear_wreck()
  if contract:
   contract.queue_free()
   contract=null
 func menu(which='home'):
  clear_contract()
  state=which
+ preview=frame
+ swatch=palette[frame]
+ confirm=false
+ motor_demo=false
+ if state in ['fleet','garage','paintshop']:
+  orbit=2.38
+  elevation=.36
+  radius=12.5
  world.sector(zone)
  hud.release()
  for g in gates:g.queue_free()
  gates.clear()
  configure()
  home_camera()
+func resume_profile():
+ if not can_resume:return
+ can_resume=false
+ fleet=[0,1,3]
+ frame=3
+ palette[3]=2
+ parts=[4,0,0,0,0,0,0]
+ cash=1118
+ job=3
+ unlocked=3
+ best=800
+ menu()
+ save()
+ toast("Kuzgun hazır   •   4. görev açıldı")
 func launch():
  clear_contract()
  for g in gates:g.queue_free()
@@ -269,9 +333,24 @@ func launch():
  toast("Gaz tam • Kalkış için sağ çubuğu yukarı it" if not f.airborne else 'Burnu hafif aşağıda tut')
 func finish(reason,ok=false):
  if state!='fly':return
+ can_resume=false
  result=reason
  win=ok
  state='end'
+ at_impact=[f.pos,f.pitch,f.roll,f.heading]
+ alert.reset()
+ damage_note=""
+ if f.crash!="" and f.pos.is_finite() and f.crash!="Uçuş kesildi":
+  state='impact'
+  breakdown=preload('res://impact.gd').new()
+  add_child(breakdown)
+  breakdown.start(self)
+  var tip="Daha erken düzleş"
+  if f.stall or f.loss>.18:tip="Tutunma kaybı • Hızını koru"
+  elif absf(f.roll)>.38:tip="Yere yakın yatışı azalt"
+  elif f.gear<.88:tip="İniş takımını aç"
+  elif f.crash.contains("çarptın"):tip="Engelden daha erken uzaklaş"
+  damage_note="%d km/sa   •   %.1f m/sn düşüş   •   "%[f.speed*3.6,maxf(0,-f.impact.y)]+tip
  hud.release()
  best=maxi(best,int(flying_dist))
  stats[frame][0]+=int(f.t)
@@ -295,11 +374,12 @@ func mission(dt):
  if maxf(absf(f.pos.x),absf(f.pos.z))>5900:
   finish('Bölge sınırı')
   return
- if f.agl<21:
-  for x in [-43,43]:
-   if absf(f.pos.x-x)<15 and absf(f.pos.z+28)<11 and f.agl<8:
-    finish('Hangara çarptın')
-    return
+ if f.agl<28 or (world.region==4 and f.agl<210):
+  var hit=world.collision(f.pos)
+  if hit!="":
+   f.crash=hit
+   finish(hit)
+   return
  if contract:
   contract.tick(self,dt)
   return
@@ -329,9 +409,10 @@ func mission(dt):
  if done:finish("Görev tamamlandı",true)
 func animate_aircraft(dt):
  plane.global_transform=Transform3D(f.orientation(),f.pos)
- var vib=.004*f.rpm+.024*float(f.stall)+.012*world.storm
- plane.position.y+=sin(sim_time*87)*vib
- var prop=plane.get_node('Prop')
+ var vib=.004*f.rpm+.062*f.buffet+.012*world.storm
+ plane.position.y+=sin(sim_time*87)*vib-f.compression
+ plane.rotate_object_local(Vector3.BACK,f.buffet*.024*sin(sim_time*36))
+ var prop=active_rotor
  prop.rotate_z(dt*(3.+f.rpm*123.))
  for j in blades.size():
   var blade=blades[j]
@@ -341,19 +422,19 @@ func animate_aircraft(dt):
  var displays=[f.fuel,f.speed/90.,f.pos.y/1100.,f.rpm,(f.vel.y+22.)/44.]
  for j in 5:plane.get_node('Needle'+str(j)).rotation.z=2.44-clampf(displays[j],0.,1.)*4.88
  var burn=plane.get_node('Burner')
- burn.visible=frame>=6 and f.rpm>.86
+ burn.visible=frame==7 and f.rpm>.86
  burn.scale.z=1.+.046*sin(sim_time*80.)
  plane.get_node('Pilot').rotation.z=-f.control.x*.32
  plane.get_node('Elevator').rotation.x=f.control.y*.41
  plane.get_node('Rudder').rotation.y=-f.control.x*.4
- for i in 2:plane.get_node(['Port','Starboard'][i]).rotation.x=f.control.x*(.48 if i else -.48)+(.45 if f.flaps else 0.)
+ for i in 2:plane.get_node(['Port','Starboard'][i]).rotation.x=f.control.x*(.48 if i else -.48)+.45*f.flap_position
  for i in 3:
   var w=plane.get_node('Wheel'+str(i))
   w.rotation.x=-f.tire
-  w.visible=f.gear>.12
+  w.visible=f.gear>.12 and (frame!=0 or i==2)
   w.position.y=lerpf(-.18,-1.16 if i<2 else -.55,f.gear)
  plane.get_node("Struts").scale.y=maxf(.03,f.gear)
- plane.get_node("Struts").visible=f.gear>.12
+ plane.get_node("Struts").visible=f.gear>.12 and frame!=0
  plane.get_node("Pilot").visible=camera_id!=1 and frame<4
  plane.get_node("Canopy").visible=camera_id!=1 and frame==4
  plane.get_node("Tint").visible=camera_id!=1 and frame>=5
@@ -379,11 +460,23 @@ func sync_camera(dt,snap=false):
  cam.position=cam.position.lerp(dst,1. if snap or camera_id in [2,3] else 1.-exp(-dt*9.))
  cam.look_at(aim)
  if camera_id==0:cam.rotate_object_local(Vector3.BACK,f.roll*.19)
+func end_replay():
+ state='end'
+ if at_impact.is_empty():return
+ f.pos=at_impact[0]
+ f.pitch=at_impact[1]
+ f.roll=at_impact[2]
+ f.heading=at_impact[3]
+ animate_aircraft(0.)
+ sync_camera(.1,true)
 func _physics_process(dt):
+ if state=='impact':
+  breakdown.tick(self,dt)
+  return
  if state=='replay':
   playback+=dt*24
   if playback>=timeline.size():
-   state='end'
+   end_replay()
    return
   var t=timeline[int(playback)]
   f.pos=t[0]
@@ -420,16 +513,19 @@ func _physics_process(dt):
  if events%2==0:
   timeline.append([f.pos,f.pitch,f.roll,f.heading])
   if timeline.size()>450:timeline.pop_front()
+ alert.tick(self,dt)
  animate_aircraft(dt)
  sync_camera(dt)
  mission(dt)
 func _process(dt):
  sim_time+=dt
  notify_left-=dt
- if state in ['home','garage','fleet','jobs','settings','contracts']:
+ if state in ['home','garage','fleet','jobs','settings','contracts','paintshop']:
   home_camera()
+ if motor_demo and state=='garage':active_rotor.rotate_z(dt*2.)
  if state=='fly' and job==-1:
   if events%6==0:world.weather(.5+.46*cos(f.t*.011+(PI if weather_id==1 else 0.)),[0.,0.,.85][weather_id])
+ if state=='impact':notify_left=0.
  if state!='pause':
   world.tick(dt,cam.position,Vector3(3,0,1))
  sound.update(f,not muted and state=='fly',camera_id==1)

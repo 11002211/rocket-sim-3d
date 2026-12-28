@@ -1,0 +1,7 @@
+.local-signing/
+game/.godot/
+*.keystore
+*.p12
+*.tpz
+library-read-*/
+callouts/

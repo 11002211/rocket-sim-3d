@@ -1,4 +1,4 @@
-# AERION · 0.1
+# AERION · 0.2
 
 Godot 4.8 ve Blender ile çevrimdışı 3B uçuş oyunu. İlk hedef MatePad 12 X, ikinci hedef Windows x64. Bu dal önceki roket simülatörü dosyalarından bağımsızdır.
 
@@ -19,9 +19,17 @@ Kariyerde 16 görev var. Filo ekranından uçak satın alın. Atölye geliştirm
 Testleri oyun profilinden ayrı bir geçici dizinde çalıştırın. Örneğin Linux üzerinde game dizininde:
 
 ```sh
-for suite in touch flight campaign contracts; do
+for suite in revision touch flight campaign contracts; do
   XDG_DATA_HOME="$(mktemp -d)" godot --headless -s "../tests/$suite.gd"
 done
 ```
 
 Kariyer testi oyun fiziğini kullanarak örnek uçaklar ve otomatik kumanda girdileriyle rotaları uçar. Sözleşme testi her hedefin üzerine konumlanarak eylem, teslim ve ödül mantığını denetler. Donanımda FPS, ses, ısınma, sürücü ve kurulum testleri ayrıca yapılmalıdır.
+
+## 0.2
+
+Android paket kimliği `org.aerion.airfield`. İlk alfa ile yan yana kurulur. Yeni profilde isteğe bağlı Kuzgun başlangıcı ilk üç kariyer görevini tamamlanmış sayar. Önceki cihazdan veri okumaz. Filo listesindeki satırlar ücretsiz önizleme açar. Satın alma ikinci bir onay gerektirir. Boya uygulama başına ücretlidir. Atölyede motorun adına dokununca bir sonraki aşama önizlenir.
+
+Sekiz uçakta farklı gövde ve kanat geometrileri kullanılır. Bazı parçalar ortaktır. Kaldırma kaybı zamanla büyür, hava akışı düzelince azalır. İkazlar hız, stall, arazi, takım, yük, yakıt, motor ve yatış durumlarına bağlıdır. Enkazın hareketi çarpma hızını kullanır. Düşük enerjili darbeler, su ve yakıtsız araçlar farklı efektler alır. Kaza tekrarı yaklaşma uçuşunu gösterir.
+
+Türkçe uyarı kayıtları ve Blender geometrileri projeye dahildir. Anahtarlar ve kişisel kaynak kayıtları depoya konmaz. Bu bir uçuş oyunudur. Performans ve kumanda ayarları fiziksel aygıtta ayrıca kontrol edilmelidir.

@@ -26,6 +26,15 @@ void fragment(){
  col=mix(col,vec3(.46,.405,.285)+vec3(.086*g(q*vec2(.41,.015))),strip*(.38+.39*track));
  col=mix(col,vec3(.74,.8,.84),smoothstep(460.,615.,p.y+130.*a-340.*slope));
  col=mix(col,vec3(.855,.77,.56),1.-smoothstep(-11.,-6.,p.y+2.*b));
+ float apron=1.-smoothstep(14.,16.,abs(abs(q.x)-44.));
+ float strip2=1.-smoothstep(320.,330.,abs(q.y));
+ vec2 slab=abs(fract(q*.1875)-.5);
+ float seams=smoothstep(.477,.5,max(slab.x,slab.y));
+ vec3 stone=vec3(.40,.389,.351)*(.86+.16*f+.18*n-.155*seams);
+ col=mix(col,stone,apron*strip2);
+ float patch=g(floor(q*vec2(.008,.014))*.081);
+ col=mix(col,col*mix(vec3(.64,.76,.69),vec3(1.35,1.15,.79),patch),smoothstep(110.,305.,abs(q.x))*(1.-smoothstep(.02,.14,slope)));
+ col*=.94+.095*g(q*1.9);
  col*=.69+.23*f+.21*n;
  if(sea){
   float w=g(q*vec2(.013,.076)+TIME*.022)+g(q*vec2(.021,.18)-TIME*.015);

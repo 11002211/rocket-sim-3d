@@ -32,4 +32,6 @@ func go():
    if g.state!='fly':break
   print('Trial ',i,' ',g.win,' ',f.pos,' time ',int(f.t),' speed ',int(f.speed*3.6),' ',g.gate,' ',g.state,' ',g.result)
   await process_frame
+ g.alert.reset()
+ await create_timer(.3).timeout
  quit()

@@ -1,4 +1,6 @@
 # AERION · üretim kapsamı
+ 
+0.2 güncellemesi ayrı gövde ve kanat kümeleri, motor paketleri, 18 boya seçeneği, satın alma önizlemesi, sekiz sesli ikaz, kademeli stall, yeni havaalanı, ışıklandırma ve çarpışma sekansı ekler. Aşağıdaki tablo ilk sürümün kapsamını ve uzun vadeli hedefleri kaydeder.
 
 0.1 oynanabilir ilk sürümdür. Görsel hedef, yakından incelenebilen düzgün eğriler, okunur mikro ayrıntı, gerçek malzeme tepkisi ve tutarlı hareket. Uçak, atmosfer ve çevre öncelikli. Yakın uçakta köşeli yüzey, yüzen parça, kopya malzeme, kopan gölge, gürültülü doku, kameraya dönen bulut ve ani nesne geçişleri ayrı ayrı denetlenecek.
 

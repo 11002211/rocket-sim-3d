@@ -28,4 +28,6 @@ func go():
    if not g.win:print('Failed ',i,' ',j)
    await process_frame
  print("Contract targets ",g.completed.size())
+ g.alert.reset()
+ await create_timer(.3).timeout
  quit()

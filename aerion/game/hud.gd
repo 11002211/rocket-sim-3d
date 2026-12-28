@@ -56,6 +56,7 @@ func home():
  box(29,87,261,103,Color("081d2c8c"))
  label(43,116,"0%d    /    %s"%[g.frame+1,g.ERAS[g.frame].to_upper()],16,gold,true)
  label(40,168,g.TYPES[g.frame],46,white,true)
+ if g.can_resume:btn(w-359,88,323,"Kuzgun ile devam et   •   1.118 KR","resume_profile",false,54)
  var y=h-134
  box(31,y,w-62,111,panel,18)
  btn(47,y+23,139,"Filo","fleet",false,65)
@@ -76,25 +77,61 @@ func garage():
   var y=97+j*76
   var lv=g.parts[j]
   label(47,y+21,g.LABELS[j]+"   "+str(lv)+"/5",20,white,true)
-  label(47,y+45,g.DESC[j],15,grey)
+  label(47,y+45,("Yeni motoru gör  ›" if not g.motor_demo else "Eski motora dön  ‹") if j==0 else g.DESC[j],15,mint if j==0 else grey)
+  if j==0:buttons.append([Rect2(40,y,250,68),"engine"])
   for k in 5:box(48+46*k,y+55,40,4,gold if k<lv else Color('334d5f'),2)
   var cost=150*(lv+1)
-  btn(313,y+3,139,"Tam" if lv>=5 else "+  %s KR"%cost,"part"+str(j),lv<5 and cost<=g.cash,54)
+  if j==0 and g.frame==0:label(382,y+34,"Motorsuz",16,grey,true,1)
+  else:btn(313,y+3,139,"Tam" if lv>=5 else "+  %s KR"%cost,"part"+str(j),lv<5 and cost<=g.cash,54)
+ if g.motor_demo:
+  box(w/2,29,490,83,panel)
+  label(w/2+20,62,"ÖNİZLEME    /    Motor %d"%g.f.parts[0],21,gold,true)
+  label(w/2+20,91,"İtki %.0f N    •    Kütle %.0f kg"%[g.f.power,g.f.mass],17,white)
  btn(47,h-137,186,"Boya değiştir","paint")
  btn(247,h-137,204,"Tamam","home",true)
  label(48,h-46,"%.0f kg    /    %.1f m²    /    %.0f N"%[g.f.mass,g.f.area,g.f.power],17,mint,true)
 func fleet():
  var g=game
  box(20,20,427,h-40,panel,18)
- label(44,67,"Filo",32,white,true)
- label(420,65,"%s KR"%g.cash,19,gold,true,2)
+ label(44,65,"Filo",31,white,true)
+ label(420,63,"%s KR"%g.cash,20,gold,true,2)
  for j in 8:
-  var y=94+j*72
-  label(47,y+22,"%02d   %s"%[j+1,g.TYPES[j]],20,gold if g.frame==j else white,true)
-  label(48,y+46,g.ERAS[j],16,grey)
-  btn(265,y,155,"Seçildi" if j==g.frame else ("Seç" if j in g.fleet else "%d KR"%g.COST[j]),"type"+str(j),j==g.frame,53)
- label(46,h-105,"%.1f km   •   %d sn   •   %d kaza"%[g.stats[g.frame][1]/1000.,g.stats[g.frame][0],g.stats[g.frame][2]],17,mint)
- btn(43,h-87,379,"Hangara dön","home",true,50)
+  var y=84+j*65
+  if j==g.preview:box(33,y,398,61,Color("275265"))
+  label(47,y+24,"%02d   %s"%[j+1,g.TYPES[j]],20,gold if g.preview==j else white,true)
+  label(48,y+47,g.ERAS[j],15,grey)
+  label(409,y+37,"Aktif" if j==g.frame else ("Filoda" if j in g.fleet else "%d KR"%g.COST[j]),16,mint if j in g.fleet else gold,true,2)
+  buttons.append([Rect2(32,y,405,63),"type"+str(j)])
+ var i=g.preview
+ var owned=i in g.fleet
+ label(46,630,"%.0f kg    /    %.1f m²    /    %.0f N"%[g.f.mass,g.f.area,g.f.power],17,mint,true)
+ label(46,660,("%.1f km   •   %d sn   •   %d kaza"%[g.stats[i][1]/1000.,g.stats[i][0],g.stats[i][2]]) if owned else "Önizleme    /    Satın alınmadı",16,grey)
+ btn(40,h-109,129,"Geri","home")
+ var cost=g.COST[i]
+ var title=("Aktif uçak" if g.frame==i else "Uçağı seç") if owned else (("Onayla  •  " if g.confirm else "Satın al  •  ")+str(cost)+" KR")
+ if not owned and cost>g.cash:title="%d KR eksik"%(cost-g.cash)
+ btn(178,h-109,248,title,"buy",owned or cost<=g.cash)
+ box(w*.5-5,35,474,80,Color("091e2cd9"))
+ label(w*.5+16,70,g.TYPES[i],25,white,true)
+ label(w*.5+16,97,["Uzun kanat • T kuyruk","Açık radyal • Çift kanat","Çift dümen • V destek","Üstten kanat • Gözlem","Yarış profili • Kapalı kokpit","Çift motor • Kanat ucu tankları","Tek jet • Süpürülmüş kanat","Delta • Çift eğik kuyruk"][i],16,mint)
+func paintshop():
+ var g=game
+ box(22,20,440,h-40,panel,18)
+ label(48,70,"Boya atölyesi",28,white,true)
+ label(438,69,"%d KR"%g.cash,19,gold,true,2)
+ for i in g.PAINT.size():
+  var x=45+i%3*133
+  var y=100+int(i/3)*78
+  var selected=i==g.swatch
+  box(x,y,120,69,gold if selected else Color("234153"),9)
+  box(x+4,y+4,112,36,Color(g.PAINT[i]),6)
+  label(x+60,y+60,g.LIVERY[i],15,ink if selected else white,true,1)
+  buttons.append([Rect2(x,y,120,69),"swatch"+str(i)])
+ var has=g.palette[g.frame]==g.swatch
+ label(48,604,g.TYPES[g.frame]+"   /   "+g.LIVERY[g.swatch],21,white,true)
+ label(48,644,"Rengi önizliyorsun. Onayda kredi harcanır." if not has else "Bu boya uçakta zaten uygulanmış.",16,grey)
+ btn(46,h-111,120,"Geri","garage")
+ btn(178,h-111,255,"Uygulandı" if has else "Boyat  •  %d KR"%g.price(g.swatch),"applypaint",not has)
 func jobs():
  var g=game
  var x=w*.5-463
@@ -140,7 +177,7 @@ func settings():
   ["Görüntü",["Ekonomik","Dengeli","Yüksek","Ultra","Sinematik"][g.preset],"quality"],
   ["Pilot yardımı",["Kolay","Sportif","Serbest"][g.mode],"mode"],
   ["Gökyüzü",["Gündüz","Gün batımı","Fırtına"][g.weather_id],"weather"],
-  ["Motor ve rüzgâr","Kapalı" if g.muted else "Açık","mute"],
+  ["Ses ve uyarılar","Kapalı" if g.muted else "Açık","mute"],
   ["Eğimle kontrol","Açık" if g.gyro else "Kapalı","gyro"],
   ["Serbest uçuş bölgesi",g.ZONES[g.zone],"zone"]]
  for i in lines.size():
@@ -183,9 +220,20 @@ func flight():
   msg+=("   ‹ " if dir>0 else "   › ")+str(int(absf(rad_to_deg(dir))))+"°"
  box(w*.5-345,94,690,46,Color('071a2cc2'))
  label(w*.5,124,msg,18,white,true,1)
- if f.stall or f.agl>8 and f.vel.y<-5 and f.agl<40:
-  box(w*.5-186,160,372,43,Color('b0291b'))
-  label(w*.5,189,"STALL  /  Burnu indir" if f.stall else "ALÇAK İRTİFA",19,white,true,1)
+ var warn=g.alert
+ if warn.id>=0:
+  var severe=warn.id in [1,2,4,6]
+  var color=Color('be331e') if severe else Color('b66512')
+  box(w*.5-232,153,464,82,Color("071a2ce8"))
+  box(w*.5-232,153,9,82,color,4)
+  label(w*.5,184,warn.MESSAGES[warn.id][0],22,Color("ff906d") if severe else gold,true,1)
+  label(w*.5,216,warn.MESSAGES[warn.id][1],18,white,true,1)
+  if severe:draw_rect(Rect2(3,3,w-6,h-6),Color(1,.26,.1,.48+.18*sin(g.sim_time*6)),false,6.)
+ if f.airborne:
+  box(28,136,172,65,Color("081b2cbe"))
+  label(41,159,"STALL  %d km/sa"%(3.6*f.stall_speed),15,white,true)
+  box(42,173,141,9,Color("49616c"),4)
+  box(42,173,141*clampf(f.risk,0.,1.),9,Color("ff6040") if f.risk>.9 else (gold if f.risk>.72 else mint),4)
  var c=Vector2(w-158,h-164)
  draw_circle(c,111,Color('041e315d'))
  draw_arc(c,111,0,TAU,80,Color('f0fbffad'),2,true)
@@ -215,11 +263,13 @@ func modal():
  label(x+311,y+55,g.TYPES[g.frame].to_upper()+"   /   UÇUŞ KAYDI",16,gold,true,1)
  label(x+311,y+119,"Duraklatıldı" if pause else g.result,34,white,true,1)
  label(x+311,y+169,"%.2f km      •      %d m tepe      •      %d sn"%[g.flying_dist/1000.,g.f.peak,g.f.t],20,grey,false,1)
+ if not pause and g.damage_note!="":label(x+311,y+144,g.damage_note,15,gold,true,1)
  label(x+311,y+216,"Uçuşu bitirirsen mesafe ödülünü alırsın." if pause else "+%d KR     /     Bakiye %d KR"%[g.earned,g.cash],18,mint,true,1)
  btn(x+31,y+253,272,"Yeniden uç","launch")
  btn(x+319,y+253,272,"Devam" if pause else ("Sıradaki görev" if g.win and g.job>=0 and g.job<15 else "Hangar"),"resume" if pause else ("next" if g.win and g.job>=0 and g.job<15 else "home"),true)
  btn(x+31,y+330,272,"Uçuşu bitir" if pause else "Tekrarı izle","stop" if pause else "replay")
- btn(x+319,y+330,272,"Hangar","home")
+ if pause or (g.win and g.job>=0 and g.job<15):btn(x+319,y+330,272,"Hangar","home")
+ else:btn(x+319,y+330,272,"Atölye","garage")
 func _draw():
  w=size.x
  h=size.y
@@ -228,15 +278,20 @@ func _draw():
   'home':home()
   'garage':garage()
   'fleet':fleet()
+  'paintshop':paintshop()
   'jobs':jobs()
   'contracts':contracts()
   'settings':settings()
   'fly':flight()
   'end','pause':modal()
+  'impact':
+   shade(false)
+   label(w/2,h-73,game.result.to_upper(),28,gold,true,1)
+   label(w/2,h-37,game.damage_note,18,white,true,1)
   'replay':
    btn(w-187,26,155,"Geri","end")
    label(38,60,"TEKRAR    /    0.8×",18,gold,true)
- if game.notify_left>0 and game.state not in ['end','pause']:
+ if game.notify_left>0 and game.state not in ['end','pause','impact'] and game.alert.id<0:
   box(w/2-270,219,540,45,Color('071a2cdf'))
   label(w/2,249,game.notice,17,mint,true,1)
 func release():
@@ -250,6 +305,7 @@ func action(a):
    page=int(g.job>=8)
    g.menu(a)
    g.save()
+  'resume_profile':g.resume_profile()
   'launch':g.launch()
   'drop':
    if g.contract:g.contract.execute(g)
@@ -263,9 +319,10 @@ func action(a):
   'next':
    g.job+=1
    g.menu()
-  'end':g.state='end'
+  'end':g.end_replay()
   'replay':
    if g.timeline.size()>0:
+    g.clear_wreck()
     g.playback=0.
     g.camera_id=3
     g.state='replay'
@@ -285,9 +342,40 @@ func action(a):
   'weather':
    g.weather_id=(g.weather_id+1)%3
    g.set_weather(g.weather_id)
-  'paint':
-   g.paint=(g.paint+1)%5
+  'paint':g.menu('paintshop')
+  'engine':
+   if g.frame==0 or g.parts[0]==5:
+    g.toast("Planörde motor yok" if g.frame==0 else "Motor son seviyede")
+    return
+   g.motor_demo=not g.motor_demo
+   g.orbit=2.25 if g.frame<5 else .98
    g.configure()
+  'applypaint':
+   if g.palette[g.frame]==g.swatch:return
+   var cost=g.price(g.swatch)
+   if g.cash<cost:
+    g.toast("Yetersiz kredi")
+    return
+   g.can_resume=false
+   g.cash-=cost
+   g.palette[g.frame]=g.swatch
+   g.save()
+   g.toast("Boya uygulandı   −%d KR"%cost)
+  'buy':
+   var i=g.preview
+   if i not in g.fleet:
+    if g.cash<g.COST[i]:
+     g.toast("Yetersiz kredi")
+     return
+    if not g.confirm:
+     g.confirm=true
+     return
+    g.can_resume=false
+    g.cash-=g.COST[i]
+    g.fleet.append(i)
+    g.toast("%s filoya katıldı   −%d KR"%[g.TYPES[i],g.COST[i]])
+   g.frame=i
+   g.menu()
    g.save()
   'brake':g.f.brake=not g.f.brake
   'flaps':g.f.flaps=not g.f.flaps
@@ -304,23 +392,25 @@ func action(a):
    elif a.begins_with("job"):
     g.job=int(a.substr(3))
     g.menu()
-   elif a.begins_with("type"):
-    var i=int(a.substr(4))
-    if i not in g.fleet:
-     if g.cash<g.COST[i]:
-      g.toast("Yetersiz kredi")
-      return
-     g.cash-=g.COST[i]
-     g.fleet.append(i)
-    g.frame=i
+   elif a.begins_with("swatch"):
+    g.swatch=int(a.substr(6))
     g.configure()
-    g.save()
+   elif a.begins_with("type"):
+    g.preview=int(a.substr(4))
+    g.confirm=false
+    g.configure()
    elif a.begins_with("part"):
     var i=int(a.substr(4))
+    if i==0 and g.frame==0:
+     g.toast("Planörde motor yok")
+     return
     var price=150*(g.parts[i]+1)
     if g.parts[i]<5 and g.cash>=price:
+     g.can_resume=false
      g.cash-=price
      g.parts[i]+=1
+     g.motor_demo=false
+     g.toast(g.LABELS[i]+" yükseltildi   −%d KR"%price)
      g.configure()
      g.save()
     else:g.toast("Seviye sınırı veya yetersiz kredi")
