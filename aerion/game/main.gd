@@ -97,6 +97,12 @@ var boost_mix=0.
 var sail
 var sail_rest:Transform3D
 var wheel_sizes=[]
+var fittings=Fittings.new()
+var shown_parts=[]
+var shown_fleet=0
+var shown_cash=0
+var highlight_start=-10.
+var highlight_surfaces=[]
 
 func bind_aircraft_surfaces():
  burner=plane.get_node("Burner")
@@ -267,7 +273,7 @@ func lamp_anchor(part,tail:bool):
 func place_lamps(idx):
  lamps.visible=idx!=0
  var wing=plane.get_node(["Span0","Upper","Span2","Span3","Span4","Span5","Span6","Delta"][idx])
- air_fx.tip=lamp_anchor(wing,false)
+ air_fx.tip=fittings.wing_tip(idx,parts[1],lamp_anchor(wing,false))
  if idx==0:return
  var tail=plane.get_node(["","Rudder","Body2","Rudder","Rudder","Body5","Body6","JetHull"][idx])
  var tip=air_fx.tip+Vector3(.018,.018,0)
@@ -302,6 +308,8 @@ func _ready():
  bind_aircraft_surfaces()
  add_child(air_fx)
  air_fx.setup(world.grain,plane)
+ plane.add_child(fittings)
+ fittings.setup(plane,air_fx.wheels)
  prepare_rotor()
  for j in 5:instruments.append(plane.get_node("Needle"+str(j)))
  for wheel in air_fx.wheels:wheel_sizes.append(wheel.scale)
@@ -408,6 +416,13 @@ var at_impact=[]
 func price(i):
  return 90+35*(i%6)
 func configure():
+ # Previews change mods, not the purchased levels or roster.
+ var purchased=cash<shown_cash and (fleet.size()>shown_fleet or (state=="garage" and parts!=shown_parts))
+ shown_cash=cash
+ shown_fleet=fleet.size()
+ shown_parts=parts.duplicate()
+ highlight_start=sim_time if purchased else -10.
+ highlight_surfaces.clear()
  air_fx.reset()
  sail.transform=sail_rest
  controls=Vector3.ZERO
@@ -476,15 +491,20 @@ func configure():
       m.albedo_color=Color(PAINT[color])
       if idx>=5:m.metallic=.36
      var modern=idx>=4
-     m.roughness=(.49-.042*mods[4]) if modern else (.76-.054*mods[4] if painted else .59)
+     var polish=mods[4]*.2
+     var base_rough=.49 if modern else (.76 if painted else .59)
+     m.roughness=lerpf(base_rough,.22 if modern else .28,polish)
+     m.metallic=lerpf(m.metallic,.61 if painted else .78,polish)
      m.rim_enabled=true
-     m.rim=.44 if modern else .17
+     m.rim=lerpf(.44 if modern else .17,.73 if modern else .62,polish)
      m.rim_tint=.22 if modern else .36
-     m.clearcoat_enabled=modern
-     m.clearcoat=.24 if painted else .12
-     m.clearcoat_roughness=.18
+     m.clearcoat_enabled=modern or polish>0.
+     m.clearcoat=lerpf(.22 if modern else 0.,.84 if painted else .63,polish)
+     m.clearcoat_roughness=lerpf(.24,.085,polish)
+     if purchased:highlight_surfaces.append([m,m.rim,m.albedo_color])
      finishes[key]=m
     p.set_surface_override_material(j,finishes[key])
+ fittings.fit(idx,mods,Color(PAINT[color]))
  place_lamps(idx)
  if idx>=5:
   if idx==7:
@@ -502,6 +522,18 @@ func configure():
   air_fx.wheels[j].position.y=-1.16 if j<2 else -.55
  update_gauges(0.,true)
  set_weather(weather_id)
+
+func workshop_highlight():
+ if highlight_surfaces.is_empty():return 0.
+ var age=sim_time-highlight_start
+ var pulse=smoothstep(0.,.105,age)*(1.-smoothstep(.105,.72,age))
+ for entry in highlight_surfaces:
+  var m=entry[0]
+  m.rim=lerpf(entry[1],1.,pulse)
+  m.albedo_color=entry[2].lerp(Color("fff1ce"),pulse*.19)
+ if age>=.72:highlight_surfaces.clear()
+ return pulse
+
 func home_camera():
  var idx=preview if state=='fleet' else frame
  var focus=Vector3(0,1.74,.47 if idx<5 else -.12)
@@ -511,6 +543,7 @@ func home_camera():
  if motor_demo:
   dist=6.6
   focus=Vector3(0,1.5,-1.5 if idx<5 else .7)
+ dist*=1.-.067*workshop_highlight()
  cam.position=focus+d*dist
  cam.position.y=maxf(.39,cam.position.y)
  cam.fov=46
@@ -1272,3 +1305,197 @@ void fragment(){
   surface_wake(g,dt,interval)
   move_pool(cards,dt,g.cam.position,false)
   move_pool(sparks,dt,g.cam.position,true)
+
+# Reusable local-space fittings. The original GLB meshes remain shared and intact.
+class Fittings extends Node3D:
+ # Fuselage roof at two aft stations, measured in the imported model's axes.
+ const SPINES=[
+  Vector4(1.20,.45,2.35,.32),Vector4(1.40,.46,3.36,.30),
+  Vector4(1.10,.46,3.20,.37),Vector4(1.10,.46,3.20,.37),
+  Vector4(1.10,.46,3.20,.37),Vector4(1.12,.59,2.45,.54),
+  Vector4(.50,.62,2.73,.53),Vector4(1.,.60,2.,.57)]
+ # Wing section at 49% of the span: lateral, chord height, leading and trailing Z.
+ const STATIONS=[
+  Vector4(3.83,.47,-.42,.69),Vector4(2.42,-.23,-.87,.45),
+  Vector4(2.86,1.54,-.86,.58),Vector4(3.07,.98,-1.08,.70),
+  Vector4(2.29,-.05,-.64,1.23),Vector4(2.29,.20,-.51,1.44),
+  Vector4(1.90,.01,-.27,2.74),Vector4(2.17,-.09,-.29,2.04)]
+ var metal=StandardMaterial3D.new()
+ var graphite=StandardMaterial3D.new()
+ var accent=StandardMaterial3D.new()
+ var polished=StandardMaterial3D.new()
+ var pods
+ var rails
+ var panels
+ var plates
+ var tubes
+ var sleeves
+ var tail_sleeve
+ var trim
+ var hubs=[]
+ var rubber
+ var tyre_color:Color
+ var tank
+ var tank_rest:Transform3D
+
+ func batch(parent,mesh,finish,count):
+  var node=MultiMeshInstance3D.new()
+  var mm=MultiMesh.new()
+  mm.transform_format=MultiMesh.TRANSFORM_3D
+  mm.mesh=mesh
+  mm.instance_count=count
+  mm.visible_instance_count=0
+  node.multimesh=mm
+  node.material_override=finish
+  node.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+  parent.add_child(node)
+  return mm
+
+ func setup(aircraft,wheels):
+  tank=aircraft.get_node("Tank")
+  tank_rest=tank.transform
+  metal.albedo_color=Color("9baab3")
+  metal.metallic=.76
+  metal.roughness=.26
+  graphite.metallic=.54
+  graphite.roughness=.34
+  accent.metallic=.38
+  accent.roughness=.25
+  accent.cull_mode=BaseMaterial3D.CULL_DISABLED
+  polished.metallic=.87
+  var oval=SphereMesh.new()
+  oval.radial_segments=12
+  oval.rings=6
+  var box=BoxMesh.new()
+  var pipe=CylinderMesh.new()
+  pipe.height=1.
+  pipe.radial_segments=8
+  pipe.rings=0
+  pods=batch(self,oval,metal,2)
+  rails=batch(self,oval,graphite,1)
+  panels=batch(self,box,graphite,4)
+  trim=batch(self,box,metal,4)
+  tubes=batch(self,pipe,metal,3)
+  plates=batch(self,swept_plate(),accent,2)
+  sleeves=batch(aircraft.get_node("Struts"),pipe,polished,5)
+  tail_sleeve=batch(self,pipe,polished,1)
+  var rim=TorusMesh.new()
+  rim.inner_radius=.151
+  rim.outer_radius=.20
+  rim.rings=16
+  rim.ring_segments=5
+  for i in 3:
+   hubs.append(batch(wheels[i],rim,polished,2))
+   for slot in wheels[i].mesh.get_surface_count():
+    var base=wheels[i].mesh.surface_get_material(slot)
+    if base and base.resource_name=="Tyre":
+     if not rubber:
+      rubber=base.duplicate()
+      tyre_color=rubber.albedo_color
+     wheels[i].set_surface_override_material(slot,rubber)
+
+ func swept_plate():
+  var st=SurfaceTool.new()
+  st.begin(Mesh.PRIMITIVE_TRIANGLES)
+  var corners=[]
+  for side in [-1.,1.]:
+   corners.append(Vector3(.038*side,0,-.52))
+   corners.append(Vector3(.038*side,0,.48))
+   corners.append(Vector3(.019*side,1,.49))
+   corners.append(Vector3(.019*side,1,.12))
+  for face in [[0,1,2,3],[7,6,5,4],[0,4,5,1],[1,5,6,2],[2,6,7,3],[3,7,4,0]]:
+   for j in [0,1,2,0,2,3]:st.add_vertex(corners[face[j]])
+  st.generate_normals()
+  return st.commit()
+
+ func put(mm,center,size,axis=Basis.IDENTITY):
+  var i=mm.visible_instance_count
+  mm.set_instance_transform(i,Transform3D(axis.scaled_local(size),center))
+  mm.visible_instance_count=i+1
+
+ func pipe_between(mm,a,b,diameter):
+  var delta=b-a
+  put(mm,(a+b)*.5,Vector3(diameter,delta.length(),diameter),Basis(Quaternion(Vector3.UP,delta.normalized())))
+
+ func fit(idx,mods,paint):
+  show()
+  for mm in [pods,rails,panels,trim,tubes,plates,sleeves]:mm.visible_instance_count=0
+  var spine=SPINES[idx]
+  var a=Vector3(0,spine.y,spine.x)
+  var b=Vector3(0,spine.w,spine.z)
+  var axis=Basis(Quaternion(Vector3.BACK,(b-a).normalized()))
+  var body=mods[2]
+  graphite.albedo_color=Color("64727d").lerp(Color("1a222e"),smoothstep(2.,5.,body))
+  graphite.roughness=.43-.044*body
+  accent.albedo_color=paint.lerp(Color("c5d7e3"),.23)
+  if body>=2:
+   put(rails,(a+b)*.5,Vector3(.12+.042*body,.101+.019*body,a.distance_to(b)*1.05),axis)
+   if body>=3:
+    for side in [-1,1]:
+     var center=(a+b)*.5+Vector3(side*(.046+.012*body),.028,0)
+     put(panels,center,Vector3(.044,.055,a.distance_to(b)*.8),axis)
+   if body>=4:
+    put(trim,(a+b)*.5+Vector3.UP*(.052+.009*body),Vector3(.032,.014,a.distance_to(b)*.41),axis)
+  var station=STATIONS[idx]
+  var x=station.x*(1.+mods[1]*.069)
+  var fuel=mods[3]
+  tank.transform=tank_rest
+  if idx!=0 and fuel>0:
+   var factor=Vector3(.78+.093*fuel,.81+.075*fuel,.83+.066*fuel)
+   var pin=Vector3(0,-.37,.28)
+   tank.transform=Transform3D(tank_rest.basis.scaled_local(factor),tank_rest.origin+tank_rest.basis*(pin-pin*factor))
+   if fuel>=4:
+    var diameter=.39+.09*(fuel-4)
+    for side in [-1,1]:
+     var mount=Vector3(side*x,station.y,(station.z+station.w)*.5)
+     put(panels,mount+Vector3.DOWN*.156,Vector3(.087,.34,.72))
+     put(pods,mount+Vector3.DOWN*(.28+diameter*.5),Vector3(diameter,diameter,1.7+.42*(fuel-4)))
+  var controls=mods[5]
+  if controls>=2:
+   var base=Vector3(-x,station.y,station.z+.12)
+   pipe_between(tubes,base,base+Vector3.FORWARD*(.43+.105*controls),.048)
+   if controls>=3:
+    for side in [-1,1]:
+     put(trim,Vector3(side*x,station.y,station.w+.024),Vector3(.38+.078*controls,.042,.206))
+   if controls>=4:
+    pipe_between(tubes,a,a+Vector3(0,.28+.072*(controls-4),.16),.042)
+   if controls>=5:
+    pipe_between(tubes,base*Vector3(-1,1,1),base*Vector3(-1,1,1)+Vector3.FORWARD*.94,.048)
+  suspension(idx,mods[6])
+
+ func suspension(idx,level):
+  polished.albedo_color=Color("78828c").lerp(Color("e1f3ff"),level*.2)
+  polished.roughness=.44-.061*level
+  if rubber:
+   rubber.albedo_color=tyre_color.lerp(Color("202830"),level*.16)
+   rubber.roughness=.94-.055*level
+  tail_sleeve.visible_instance_count=0
+  for i in 3:
+   hubs[i].visible_instance_count=0
+   if level==0 or (idx==0 and i!=2):continue
+   var size=Vector3.ONE*(.73+.083*level)*(.34 if i==2 else 1.)
+   for side in [-1,1]:
+    var edge=side*(.046 if i==2 else .111)
+    put(hubs[i],Vector3(edge,0,0),size,Basis(Vector3.BACK,PI*.5))
+  if level==0:return
+  if idx==0:
+   pipe_between(tail_sleeve,Vector3(0,-.55,4.48),Vector3(0,.19,4.05),.058+.011*level)
+   return
+  for side in [-1,1]:
+   var axle=Vector3(.96*side,-1.16,-.68)
+   for z in [-1.29,.69]:
+    var upper=Vector3(.28*side,-.21,z)
+    pipe_between(sleeves,axle.lerp(upper,.11),axle.lerp(upper,.36+.081*level),.092+.017*level)
+  pipe_between(sleeves,Vector3(0,-.52,4.45),Vector3(0,-.24,4.21),.059+.009*level)
+
+ func wing_tip(idx,level,root):
+  if level<3:return root
+  var h=(.18 if idx in [1,2,3] else .36)+.114*(level-3)
+  var chord=.78 if idx>=5 else .52
+  var outer=root
+  for side in [-1,1]:
+   var axis=Basis(Vector3.BACK,-side*(.13 if idx in [1,2,3] else .34))
+   var base=Vector3(root.x*side,root.y-.036,root.z)
+   put(plates,base,Vector3(1.,h,chord),axis)
+   if side==1:outer=base+axis*Vector3(0,h,.29*chord)
+  return outer
