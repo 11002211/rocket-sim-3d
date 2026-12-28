@@ -83,6 +83,20 @@ var lamp_positions={}
 var lamp_materials=[]
 var lamp_gain=-1.
 var air_fx=FlightFX.new()
+var rotor_disc=MeshInstance3D.new()
+var blur_finish=StandardMaterial3D.new()
+var instruments=[]
+var readings=PackedFloat32Array([0.,0.,0.,0.,0.])
+var controls=Vector3.ZERO
+var pilot_lean=Vector2.ZERO
+var last_speed=0.
+var wing_load=0.
+var touchdown=0.
+var in_air=false
+var boost_mix=0.
+var sail
+var sail_rest:Transform3D
+var wheel_sizes=[]
 
 func bind_aircraft_surfaces():
  burner=plane.get_node("Burner")
@@ -119,9 +133,36 @@ func set_glass_override(material:Material):
 
 func bind_rotor(rotor):
  active_rotor=plane.get_node(rotor)
+ var bounds=active_rotor.get_aabb()
+ var radius=maxf(maxf(absf(bounds.position.x),absf(bounds.end.x)),maxf(absf(bounds.position.y),absf(bounds.end.y)))
+ rotor_disc.mesh.size=Vector2.ONE*radius*2.
+ rotor_disc.position=active_rotor.position
  for blade in blades:
   blade.mesh=active_rotor.mesh
   blade.position=active_rotor.position
+
+func prepare_rotor():
+ blur_finish.transparency=BaseMaterial3D.TRANSPARENCY_ALPHA
+ rotor_disc.name="BlurDisc"
+ rotor_disc.mesh=QuadMesh.new()
+ rotor_disc.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+ var disc=ShaderMaterial.new()
+ disc.shader=Shader.new()
+ disc.shader.code="""
+shader_type spatial;
+render_mode unshaded,cull_disabled,depth_draw_never;
+uniform float spin;
+void fragment(){
+ float r=length(UV-.5)*2.;
+ float mask=smoothstep(.12,.32,r)*(1.-smoothstep(.93,1.,r));
+ float edge=smoothstep(.72,.91,r);
+ ALBEDO=mix(vec3(.23,.19,.15),vec3(.87,.73,.46),edge);
+ ALPHA=spin*mask*(.048+.068*edge+.012*sin(41.*r));
+}
+"""
+ rotor_disc.material_override=disc
+ rotor_disc.hide()
+ plane.add_child(rotor_disc)
 
 func bind_exhaust():
  burner_rest=burner.transform
@@ -135,6 +176,7 @@ render_mode cull_disabled,depth_draw_never;
 uniform vec3 origin;
 uniform vec3 extent;
 uniform float heat;
+uniform float idle;
 varying vec3 local_pos;
 void vertex(){local_pos=VERTEX-origin;}
 void fragment(){
@@ -153,8 +195,10 @@ void fragment(){
  float radial=length(delta)/radius;
  float shock=1.-smoothstep(.04,.27,abs(cell-.84*radial));
  shock*=heat*(1.-smoothstep(.46,.98,t));
- EMISSION=mix(shell,hot,core)*(.91+.54*heat)+vec3(.38,.72,1.24)*shock;
- ALPHA=(.64+.34*core+.19*shock)*(1.-smoothstep(.67,1.,t));
+ vec3 pilot=mix(vec3(.93,.25,.048),vec3(.15,.45,.96),core);
+ vec3 jet=mix(shell,hot,core)*(.91+.72*heat)+vec3(.38,.72,1.24)*shock;
+ EMISSION=mix(pilot*(.38+.46*idle),jet,smoothstep(.0,.38,heat));
+ ALPHA=mix(.47*idle,.64+.34*core+.19*shock,heat)*(1.-smoothstep(.67,1.,t));
 }
 """
  flame.set_shader_parameter("origin",nozzle)
@@ -168,21 +212,23 @@ void fragment(){
  plane.add_child(exhaust_light)
 
 func update_burner():
- var firing=frame==7 and f.rpm>.86
+ var firing=frame==7 and f.rpm>.06
  burner.visible=firing
- exhaust_light.visible=firing
+ exhaust_light.visible=firing and f.rpm>.81
  if not firing:return
- var heat=smoothstep(.86,1.,f.rpm)
+ var idle=smoothstep(.06,.83,f.rpm)
+ var heat=smoothstep(.81,.995,f.rpm)
  var pulse=1.+.035*sin(sim_time*48.)+.018*sin(sim_time*79.)
- var length_factor=(.34+.91*heat)*pulse
+ var length_factor=(.044+.105*idle+1.12*heat)*pulse
  # Stretch about the nozzle mouths, not the aircraft origin.
  var pose=burner_rest
  pose.basis.z*=length_factor
  pose.origin+=burner_rest.basis.z*nozzle.z*(1.-length_factor)
  burner.transform=pose
  flame.set_shader_parameter("heat",heat)
+ flame.set_shader_parameter("idle",idle)
  exhaust_light.light_color=Color("ff8029").lerp(Color("abcfff"),heat)
- exhaust_light.light_energy=(.32+1.32*heat)*pulse
+ exhaust_light.light_energy=(1.28*heat+1.06*heat*heat)*pulse
 
 func bind_lamps():
  lamp_mesh.radius=.047
@@ -220,10 +266,10 @@ func lamp_anchor(part,tail:bool):
 
 func place_lamps(idx):
  lamps.visible=idx!=0
- if idx==0:return
- var wing=plane.get_node(["","Upper","Span2","Span3","Span4","Span5","Span6","Delta"][idx])
- var tail=plane.get_node(["","Rudder","Body2","Rudder","Rudder","Body5","Body6","JetHull"][idx])
+ var wing=plane.get_node(["Span0","Upper","Span2","Span3","Span4","Span5","Span6","Delta"][idx])
  air_fx.tip=lamp_anchor(wing,false)
+ if idx==0:return
+ var tail=plane.get_node(["","Rudder","Body2","Rudder","Rudder","Body5","Body6","JetHull"][idx])
  var tip=air_fx.tip+Vector3(.018,.018,0)
  lamps.get_child(0).position=Vector3(-tip.x,tip.y,tip.z)
  lamps.get_child(1).position=tip
@@ -256,6 +302,11 @@ func _ready():
  bind_aircraft_surfaces()
  add_child(air_fx)
  air_fx.setup(world.grain,plane)
+ prepare_rotor()
+ for j in 5:instruments.append(plane.get_node("Needle"+str(j)))
+ for wheel in air_fx.wheels:wheel_sizes.append(wheel.scale)
+ sail=plane.get_node("Span0")
+ sail_rest=sail.transform
  var prop=plane.get_node("Prop")
  for j in 7:
   var ghost=MeshInstance3D.new()
@@ -264,10 +315,7 @@ func _ready():
   ghost.name="Blur"+str(j)
   ghost.visible=false
   ghost.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-  var translucent=StandardMaterial3D.new()
-  translucent.transparency=BaseMaterial3D.TRANSPARENCY_ALPHA
-  translucent.albedo_color=Color(.74,.54,.33,.102)
-  ghost.material_override=translucent
+  ghost.material_override=blur_finish
   blades.append(ghost)
   plane.add_child(ghost)
  add_child(cam)
@@ -361,6 +409,19 @@ func price(i):
  return 90+35*(i%6)
 func configure():
  air_fx.reset()
+ sail.transform=sail_rest
+ controls=Vector3.ZERO
+ pilot_lean=Vector2.ZERO
+ wing_load=0.
+ touchdown=0.
+ in_air=false
+ boost_mix=0.
+ last_speed=0.
+ plane.get_node("Pilot").rotation=Vector3.ZERO
+ plane.get_node("Elevator").rotation.x=0.
+ plane.get_node("Rudder").rotation.y=0.
+ plane.get_node("Port").rotation.x=0.
+ plane.get_node("Starboard").rotation.x=0.
  var idx=preview if state=='fleet' else frame
  var color=swatch if state=='paintshop' else palette[idx]
  f=Flight.new()
@@ -436,7 +497,10 @@ func configure():
  active_rotor.rotation.z=.42
  target_gear=1.
  plane.get_node('Struts').scale.y=1.
- for j in 3:plane.get_node('Wheel'+str(j)).position.y=-1.16 if j<2 else -.55
+ for j in 3:
+  air_fx.wheels[j].scale=wheel_sizes[j]
+  air_fx.wheels[j].position.y=-1.16 if j<2 else -.55
+ update_gauges(0.,true)
  set_weather(weather_id)
 func home_camera():
  var idx=preview if state=='fleet' else frame
@@ -628,32 +692,80 @@ func mission(dt):
   14:done=flying_dist>3000 and f.health>.8
  prev_air=f.airborne
  if done:finish("Görev tamamlandı",true)
+func update_gauges(dt,snap=false):
+ var jitter=.006*smoothstep(.72,1.,f.rpm)+.017*f.buffet
+ var response=1.-exp(-dt*10.)
+ for j in 5:
+  var value=0.
+  match j:
+   0:value=f.fuel
+   1:value=f.speed/90.
+   2:value=f.pos.y/1100.
+   3:value=f.rpm
+   4:value=(f.vel.y+22.)/44.
+  var angle=2.44-clampf(value,0.,1.)*4.88
+  readings[j]=angle if snap else lerpf(readings[j],angle,response)
+  instruments[j].rotation.z=readings[j]+jitter*sin(sim_time*(42.+j*3.1)+j*1.8)
+
+func update_gear():
+ var extension=smoothstep(0.,1.,f.gear)
+ var spring=clampf(f.compression+.078*touchdown,-.04,.32)*extension
+ var reveal=smoothstep(0.,.32,extension)
+ for i in 3:
+  var w=air_fx.wheels[i]
+  w.rotation.x=-f.tire
+  w.visible=reveal>.001 and (frame!=0 or i==2)
+  w.scale=wheel_sizes[i]*maxf(.001,reveal)
+  w.position.y=lerpf(-.18,-1.16 if i<2 else -.55,extension)+spring*(1. if i<2 else .52)
+ var legs=plane.get_node("Struts")
+ legs.scale.y=maxf(.001,extension-spring*.84)
+ legs.visible=extension>.001 and frame!=0
+
 func animate_aircraft(dt):
+ if state=='fly':
+  if in_air and not f.airborne:
+   touchdown=clampf(.15+absf(f.touch_speed)*.17,.2,1.)
+  else:touchdown*=exp(-dt*9.)
+  in_air=f.airborne
+  boost_mix=lerpf(boost_mix,smoothstep(.82,.98,f.rpm) if frame==7 else 0.,1.-exp(-dt*7.))
+ else:
+  touchdown=0.
+ var load_g=clampf(f.g-1.,-2.,4.) if f.airborne else 0.
+ wing_load=lerpf(wing_load,load_g,1.-exp(-dt*5.5))
  plane.global_transform=Transform3D(f.orientation(),f.pos)
  var vib=.004*f.rpm+.062*f.buffet+.012*world.storm
- plane.position.y+=sin(sim_time*87)*vib-f.compression
+ plane.position.y+=sin(sim_time*87)*vib-f.compression-.078*touchdown
  plane.rotate_object_local(Vector3.BACK,f.buffet*.024*sin(sim_time*36))
+ plane.rotate_object_local(Vector3.RIGHT,.0026*wing_load)
+ if frame==0:
+  # Small load response about the wing root without modifying the shared mesh.
+  sail.rotation.x=sail_rest.basis.get_euler().x+.017*wing_load+.005*sin(sim_time*5.8)*minf(1.,absf(wing_load))
  var prop=active_rotor
  prop.rotate_z(dt*(3.+f.rpm*123.))
+ var blur=smoothstep(.19,.88,f.rpm) if prop.visible and preset>=1 else 0.
+ rotor_disc.visible=blur>.01
+ if rotor_disc.visible:
+  blur_finish.albedo_color=Color(.74,.54,.33,.115*blur)
+  rotor_disc.scale=prop.scale
+  rotor_disc.material_override.set_shader_parameter("spin",blur*blur)
  for j in blades.size():
   var blade=blades[j]
-  blade.visible=prop.visible and f.rpm>.25 and preset>=1
+  blade.visible=rotor_disc.visible
   blade.rotation.z=prop.rotation.z+(j+1)*.39
   blade.scale=prop.scale
- var displays=[f.fuel,f.speed/90.,f.pos.y/1100.,f.rpm,(f.vel.y+22.)/44.]
- for j in 5:plane.get_node('Needle'+str(j)).rotation.z=2.44-clampf(displays[j],0.,1.)*4.88
+ if frame<5:update_gauges(dt)
  update_burner()
- plane.get_node('Pilot').rotation.z=-f.control.x*.32
- plane.get_node('Elevator').rotation.x=f.control.y*.41
- plane.get_node('Rudder').rotation.y=-f.control.x*.4
- for i in 2:plane.get_node(['Port','Starboard'][i]).rotation.x=f.control.x*(.48 if i else -.48)+.45*f.flap_position
- for i in 3:
-  var w=plane.get_node('Wheel'+str(i))
-  w.rotation.x=-f.tire
-  w.visible=f.gear>.12 and (frame!=0 or i==2)
-  w.position.y=lerpf(-.18,-1.16 if i<2 else -.55,f.gear)
- plane.get_node("Struts").scale.y=maxf(.03,f.gear)
- plane.get_node("Struts").visible=f.gear>.12 and frame!=0
+ controls=controls.lerp(Vector3(f.control.x,f.control.y,f.flap_position),1.-exp(-dt*14.))
+ var accel=clampf((f.speed-last_speed)/maxf(dt,.001),-15.,15.)
+ last_speed=f.speed
+ var lean=Vector2(.005*accel+.023*load_g,-controls.x*.22-.085*sin(f.roll))
+ pilot_lean=pilot_lean.lerp(lean,1.-exp(-dt*6.))
+ plane.get_node("Pilot").rotation=Vector3(pilot_lean.x,0.,pilot_lean.y)
+ plane.get_node("Elevator").rotation.x=controls.y*.41
+ plane.get_node("Rudder").rotation.y=-controls.x*.4
+ plane.get_node("Port").rotation.x=-controls.x*.48+.45*controls.z
+ plane.get_node("Starboard").rotation.x=controls.x*.48+.45*controls.z
+ update_gear()
  plane.get_node("Pilot").visible=camera_id!=1 and frame<4
  plane.get_node("Canopy").visible=camera_id!=1 and frame==4
  plane.get_node("Tint").visible=camera_id!=1 and frame>=5
@@ -680,12 +792,12 @@ func sync_camera(dt,snap=false):
   cam.look_at(aim)
   if camera_id==0:cam.rotate_object_local(Vector3.BACK,f.roll*.19)
  if state=='fly' and not snap and camera_id in [0,1]:
-  var boost=smoothstep(.86,.94,f.rpm) if frame==7 else 0.
+  var boost=boost_mix
   cam.fov+=boost*(1.15 if camera_id==1 else 1.7)
   var t=sim_time
   var vibration=.00085*smoothstep(72.,265.,f.speed)+.00094*boost+.0021*f.buffet
   var gust=.0015*world.storm
-  var pitch=vibration*(.65*sin(39.*t)+.35*sin(57.3*t)) + gust*sin(7.4*t)
+  var pitch=vibration*(.65*sin(39.*t)+.35*sin(57.3*t)) + gust*sin(7.4*t)+.008*touchdown*cos(7.*touchdown)
   var yaw=vibration*.58*sin(32.7*t+.9) + gust*.68*sin(5.3*t+.4)
   var gain=.62 if camera_id==1 else 1.
   cam.rotate_object_local(Vector3.RIGHT,pitch*gain)
@@ -800,6 +912,11 @@ class FlightFX extends Node3D:
  var cursor=0
  var spark_cursor=0
  var smoke_dt=0.
+ var damage_dt=0.
+ var flare_dt=0.
+ var condensation=MeshInstance3D.new()
+ var vapor_time=0.
+ var armed=true
  var spark_dt=0.
  var contact_dt=0.
  var side=1.
@@ -850,7 +967,55 @@ class FlightFX extends Node3D:
   var box=radial.get_aabb()
   exhaust=radial.transform*(box.get_center()+box.size*Vector3(.32,-.29,.47))
   setup_streaks()
+  setup_condensation(grain)
   reset()
+
+ func setup_condensation(grain):
+  var ring=TorusMesh.new()
+  ring.inner_radius=.65
+  ring.outer_radius=1.
+  ring.rings=48
+  ring.ring_segments=8
+  var mat=ShaderMaterial.new()
+  mat.shader=Shader.new()
+  mat.shader.code="""
+shader_type spatial;
+render_mode unshaded,cull_back,depth_draw_never,blend_mix;
+uniform sampler2D grain:repeat_enable,filter_linear_mipmap;
+uniform float age;
+uniform vec3 tint;
+varying vec2 ring_uv;
+void vertex(){
+ ring_uv=VERTEX.xz*.24;
+ VERTEX.y+=.52*length(VERTEX.xz);
+}
+void fragment(){
+ float mist=texture(grain,ring_uv+vec2(.0,age*.11)).r;
+ float envelope=smoothstep(.0,.15,age)*(1.-smoothstep(.23,1.,age));
+ ALBEDO=tint;
+ ALPHA=.36*envelope*smoothstep(.21,.78,mist)*smoothstep(.0,.58,abs(dot(NORMAL,VIEW)));
+}
+"""
+  mat.set_shader_parameter("grain",grain)
+  condensation.mesh=ring
+  condensation.material_override=mat
+  condensation.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+  add_child(condensation)
+
+ func transonic(g,dt):
+  var f=g.f
+  if f.speed<193.:armed=true
+  if armed and f.speed>200. and f.airborne:
+   vapor_time=.84
+   armed=false
+  vapor_time=maxf(0.,vapor_time-dt)
+  condensation.visible=vapor_time>0.
+  if not condensation.visible:return
+  var u=1.-vapor_time/.84
+  var r=lerpf(1.04,4.2,u)
+  var basis=g.plane.basis*Basis(Vector3.RIGHT,PI*.5)
+  condensation.transform=Transform3D(basis.scaled_local(Vector3(r,r*.84,r)),g.plane.to_global(Vector3(0.,0.,-1.96+4.6*u)))
+  condensation.material_override.set_shader_parameter("age",u)
 
  func setup_streaks():
   # Connect billows at high speed with one instanced batch, including both vortices.
@@ -899,6 +1064,11 @@ void fragment(){
   remaining=0.
   trail_dt=0.
   smoke_dt=0.
+  damage_dt=0.
+  flare_dt=0.
+  condensation.hide()
+  armed=true
+  vapor_time=0.
   spark_dt=0.
   contact_dt=0.
   side=1.
@@ -913,6 +1083,7 @@ void fragment(){
    mat.set_shader_parameter("storm",sky.storm)
   var light=Vector3(.73,.82,.96).lerp(sky.sun_color,.48)*(1.-.38*sky.storm)
   streaks.mesh.material.set_shader_parameter("sunlight",light)
+  condensation.material_override.set_shader_parameter("tint",light)
 
  func emit_card(level,at,velocity,kind,tint,width,growth,duration,power):
   # A short wingtip puff can finish before an older contrail puff.
@@ -978,8 +1149,7 @@ void fragment(){
  func propeller(g,dt,interval):
   var f=g.f
   var rpm=clampf(f.rpm,0.,1.)
-  if rpm<.04:return
-  var damaged=f.health<.45
+  if rpm<.04 or f.health<.45:return
   smoke_dt-=dt
   spark_dt-=dt
   var outlet=g.plane.to_global(exhaust)
@@ -987,14 +1157,35 @@ void fragment(){
   if smoke_dt<=0.:
    smoke_dt=interval*lerpf(1.65,.75,rpm)
    var flow=f.wind*.46+aft*(3.+rpm*5.)+Vector3(random.randf_range(-.48,.48),.56,random.randf_range(-.32,.32))
-   var tint=Vector3(.093,.086,.081) if damaged else Vector3(.49,.51,.55)
-   emit_card(g.preset,outlet,flow,0,tint,.43 if damaged else .26,2.46 if damaged else 1.34,.85 if damaged else .59,(.26+.66*rpm) if damaged else (.075+.16*rpm))
+   emit_card(g.preset,outlet,flow,0,Vector3(.49,.51,.55),.26,1.34,.59,.075+.16*rpm)
   if spark_dt<=0. and (f.throttle>.89 or (not f.airborne and rpm>.72)) and rpm>.57:
    spark_dt=interval*random.randf_range(1.8,4.1)
    var kick=f.vel*.64+aft*random.randf_range(6.,11.)+Vector3.UP*random.randf_range(-1.2,1.2)
    spark(outlet,kick)
    if g.preset>=2:spark(outlet,kick+g.plane.basis.x*1.55)
    emit_card(g.preset,outlet,kick,1,Vector3(.19,.12,.06),.14,.05,.13,.81)
+
+ func damaged_engine(g,dt,interval):
+  var f=g.f
+  var critical=f.health<.25
+  damage_dt-=dt
+  flare_dt-=dt
+  if damage_dt>0. and (not critical or flare_dt>0.):return
+  var source=exhaust if g.frame!=0 else Vector3(.35,.1,.64)
+  if f.jet:source=jet_outlet+Vector3(.49,.13,-1.28)
+  var at=g.plane.to_global(source)
+  var aft=g.plane.basis.z
+  var drift=f.wind*.56+Vector3.UP*1.34+aft*4.6
+  if damage_dt<=0.:
+   damage_dt=interval*(.63 if critical else .86)
+   var flow=drift+f.vel*.49+g.plane.basis.x*random.randf_range(-.65,.65)
+   emit_card(g.preset,at,flow,0,Vector3(.104,.093,.087),.91 if f.jet else .58,3.4,1.04,.98 if critical else .72)
+  if critical and flare_dt<=0.:
+   flare_dt=random.randf_range(.16,.43)+interval*.5
+   var kick=f.vel*.87+aft*6.+Vector3.UP*1.8
+   emit_card(g.preset,at,kick,1,Vector3(.15,.12,.11),1.28,1.52,.34,1.)
+   for j in 2+g.preset:
+    spark(at,kick+g.plane.basis.x*random.randf_range(-2.4,2.4)+Vector3.UP*random.randf_range(-1.,2.6))
 
  func surface_wake(g,dt,interval):
   contact_dt-=dt
@@ -1013,12 +1204,21 @@ void fragment(){
    var wheel=wheels[2 if g.frame==0 else (0 if side<0. else 1)]
    var at=wheel.to_global(wheel.get_aabb().get_center())+g.plane.basis.z*.42
    at.y=g.world.height(at.x,at.z)+.19
-   emit_card(g.preset,at,f.wind*.54+Vector3.UP*.77,0,Vector3(.69,.59,.43),.58,2.,.64,.37*smoothstep(10.,35.,f.speed))
+   var dust=Vector3(.64,.51,.36)
+   match g.world.region:
+    1,7:dust=Vector3(.84,.92,1.)
+    5:dust=Vector3(.96,.77,.48)
+    0,6:dust=Vector3(.49,.41,.29)
+    3:dust=Vector3(.71,.54,.32)
+   emit_card(g.preset,at,f.wind*.54+Vector3.UP*.77,0,dust,.58,2.,.64,.37*smoothstep(10.,35.,f.speed))
 
- func jet_trails(g,dt,interval):
+ func flight_trails(g,dt,interval):
   var f=g.f
-  var trail=f.pos.y>420. or f.speed>95.
-  var turn=absf(f.roll)>.55 or f.buffet>.15
+  var boost=g.boost_mix
+  var trail=f.jet and (f.pos.y>420. or f.speed>95. or boost>.1)
+  var fast=f.jet or f.speed>(15. if g.frame==0 else 32.)
+  var turn=f.airborne and fast and (absf(f.roll)>.55 or f.buffet>.15 or absf(f.g)>1.85)
+  var vapor=1. if f.jet else (.46 if g.frame==0 else .63)
   if not trail and not turn and remaining<=0.:return
   var period=interval if g.preset>=3 else interval*.82
   var count=8+2*g.preset
@@ -1037,9 +1237,9 @@ void fragment(){
     history[head*3+lane]=pos
     if not pos.is_finite():continue
     if lane==0:
-     emit_card(g.preset,pos,f.wind*.62,2,Vector3(.87,.93,1.),1.32,6.5,lifetime,.56)
+     emit_card(g.preset,pos,f.wind*.62,2,Vector3(.87,.93,1.),1.32,6.5,lifetime,.56+.19*boost)
     else:
-     emit_card(g.preset,pos,f.wind*.41,2,Vector3(.78,.90,1.),.29,1.24,lifetime*.47,.64)
+     emit_card(g.preset,pos,f.wind*.41,2,Vector3(.78,.90,1.),.29,1.24,lifetime*.47,.64*vapor)
   var used=0
   for lane in 3:
    var start=anchors[lane]
@@ -1055,7 +1255,7 @@ void fragment(){
       var axis=across.normalized()
       var basis=Basis(delta,axis*width,delta.cross(axis).normalized())
       streaks.set_instance_transform(used,Transform3D(basis,(start+end)*.5))
-      var intensity=.36 if lane==0 else .55
+      var intensity=.36+.19*boost if lane==0 else .55*vapor
       streaks.set_instance_custom_data(used,Color((1.-u)*intensity,(1.-u-1./steps)*intensity,0.,1.))
       used+=1
     start=end
@@ -1065,8 +1265,10 @@ void fragment(){
   active=true
   illuminate(g.world)
   var interval=INTERVAL[g.preset]
-  if g.frame>=1 and g.frame<=4:propeller(g,dt,interval)
-  elif g.f.jet:jet_trails(g,dt,interval)
+  if g.f.health<.45:damaged_engine(g,dt,interval)
+  elif g.frame>=1 and g.frame<=4:propeller(g,dt,interval)
+  if g.frame>=6:transonic(g,dt)
+  flight_trails(g,dt,interval)
   surface_wake(g,dt,interval)
   move_pool(cards,dt,g.cam.position,false)
   move_pool(sparks,dt,g.cam.position,true)

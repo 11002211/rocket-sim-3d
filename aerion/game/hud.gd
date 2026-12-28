@@ -193,8 +193,8 @@ func flight():
  var g=game
  var f=g.f
  if g.world.storm>.01:
-  var rain=clampf(g.world.storm,0.,1.)
-  var rush=smoothstep(0.,245.,f.speed)
+  var rain=smoothstep(.01,1.,g.world.storm)
+  var rush=.42*smoothstep(0.,72.,f.speed)+.58*smoothstep(72.,270.,f.speed)
   var cockpit=g.camera_id==1
   # Integrate travel so throttle changes never teleport the streaks.
   var travel:Vector2=get_meta(&"rain_travel",Vector2(0.,g.sim_time))
