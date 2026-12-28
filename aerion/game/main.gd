@@ -82,6 +82,7 @@ var lamp_mesh=SphereMesh.new()
 var lamp_positions={}
 var lamp_materials=[]
 var lamp_gain=-1.
+var air_fx=FlightFX.new()
 
 func bind_aircraft_surfaces():
  burner=plane.get_node("Burner")
@@ -147,8 +148,13 @@ void fragment(){
  vec3 hot=mix(vec3(1.,.76,.32),vec3(.63,.86,1.28),heat);
  ALBEDO=vec3(0.);
  SPECULAR=0.;
- EMISSION=mix(shell,hot,core)*(.91+.54*heat);
- ALPHA=(.64+.34*core)*(1.-smoothstep(.67,1.,t));
+ float phase=t*(3.65-.62*heat);
+ float cell=abs(fract(phase)-.5)*2.;
+ float radial=length(delta)/radius;
+ float shock=1.-smoothstep(.04,.27,abs(cell-.84*radial));
+ shock*=heat*(1.-smoothstep(.46,.98,t));
+ EMISSION=mix(shell,hot,core)*(.91+.54*heat)+vec3(.38,.72,1.24)*shock;
+ ALPHA=(.64+.34*core+.19*shock)*(1.-smoothstep(.67,1.,t));
 }
 """
  flame.set_shader_parameter("origin",nozzle)
@@ -217,7 +223,8 @@ func place_lamps(idx):
  if idx==0:return
  var wing=plane.get_node(["","Upper","Span2","Span3","Span4","Span5","Span6","Delta"][idx])
  var tail=plane.get_node(["","Rudder","Body2","Rudder","Rudder","Body5","Body6","JetHull"][idx])
- var tip=lamp_anchor(wing,false)+Vector3(.018,.018,0)
+ air_fx.tip=lamp_anchor(wing,false)
+ var tip=air_fx.tip+Vector3(.018,.018,0)
  lamps.get_child(0).position=Vector3(-tip.x,tip.y,tip.z)
  lamps.get_child(1).position=tip
  lamps.get_child(2).position=lamp_anchor(tail,true)+Vector3(0,.018,.02)
@@ -247,6 +254,8 @@ func _ready():
  add_child(plane)
  prepare_surfaces()
  bind_aircraft_surfaces()
+ add_child(air_fx)
+ air_fx.setup(world.grain,plane)
  var prop=plane.get_node("Prop")
  for j in 7:
   var ghost=MeshInstance3D.new()
@@ -351,6 +360,7 @@ var at_impact=[]
 func price(i):
  return 90+35*(i%6)
 func configure():
+ air_fx.reset()
  var idx=preview if state=='fleet' else frame
  var color=swatch if state=='paintshop' else palette[idx]
  f=Flight.new()
@@ -415,6 +425,13 @@ func configure():
      finishes[key]=m
     p.set_surface_override_material(j,finishes[key])
  place_lamps(idx)
+ if idx>=5:
+  if idx==7:
+   air_fx.jet_outlet=burner_rest*nozzle+Vector3.BACK*1.7
+  else:
+   var hull=plane.get_node("Body"+str(idx))
+   var bounds=hull.get_aabb()
+   air_fx.jet_outlet=hull.transform*Vector3(bounds.get_center().x,0.,bounds.end.z+.18)
  active_rotor.scale=Vector3.ONE*(1.+lv*.014)
  active_rotor.rotation.z=.42
  target_gear=1.
@@ -534,6 +551,7 @@ func launch():
  toast("Gaz tam • Kalkış için sağ çubuğu yukarı it" if not f.airborne else 'Burnu hafif aşağıda tut')
 func finish(reason,ok=false):
  if state!='fly':return
+ air_fx.reset()
  can_resume=false
  result=reason
  win=ok
@@ -675,6 +693,7 @@ func _physics_process(dt):
   breakdown.tick(self,dt)
   return
  if state=='replay':
+  if air_fx.active:air_fx.reset()
   playback+=dt*24
   if playback>=timeline.size():
    end_replay()
@@ -717,6 +736,10 @@ func _physics_process(dt):
  alert.tick(self,dt)
  animate_aircraft(dt)
  sync_camera(dt)
+ if camera_id==1:
+  if air_fx.active:air_fx.reset()
+ else:
+  air_fx.advance(self,dt)
  mission(dt)
 func _process(dt):
  sim_time+=dt
@@ -742,3 +765,297 @@ func _notification(what):
   if state=='fly':
    state='pause'
    hud.release()
+
+# World-space emitters stay outside the imported plane and the wreck hierarchy.
+class FlightFX extends Node3D:
+ const CAPACITY=[10,14,20,26,32]
+ const INTERVAL=[.19,.14,.105,.079,.066]
+ const SEGMENTS=16
+ const SPARKS=6
+ const MIRROR=Vector3(-1,1,1)
+ var active=false
+ var tip=Vector3.ZERO
+ var exhaust=Vector3.ZERO
+ var jet_outlet=Vector3.ZERO
+ var wheels=[]
+ var cards=[]
+ var sparks=[]
+ var streaks=MultiMesh.new()
+ var history=PackedVector3Array()
+ var anchors=PackedVector3Array([Vector3.INF,Vector3.INF,Vector3.INF])
+ var head=0
+ var trail_dt=0.
+ var remaining=0.
+ var cursor=0
+ var spark_cursor=0
+ var smoke_dt=0.
+ var spark_dt=0.
+ var contact_dt=0.
+ var side=1.
+ var sky
+ var random=RandomNumberGenerator.new()
+
+ class Puff:
+  var node=MeshInstance3D.new()
+  var life=0.
+  var age=0.
+  var velocity=Vector3.ZERO
+  var size=0.
+  var opacity=0.
+  var growth=0.
+
+ func setup(grain,aircraft):
+  var quad=QuadMesh.new()
+  quad.size=Vector2.ONE
+  var ember=SphereMesh.new()
+  ember.radius=.5
+  ember.height=1.
+  ember.radial_segments=6
+  ember.rings=2
+  var hot=StandardMaterial3D.new()
+  hot.albedo_color=Color("ffb54c")
+  hot.emission_enabled=true
+  hot.emission=Color("ff9c28")
+  hot.emission_energy_multiplier=2.8
+  ember.material=hot
+  for i in CAPACITY.back()+SPARKS:
+   var puff=Puff.new()
+   puff.node.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+   if i<CAPACITY.back():
+    var mat=ShaderMaterial.new()
+    mat.shader=preload("res://plume.gdshader")
+    mat.set_shader_parameter("noise_tex",grain)
+    mat.set_shader_parameter("seed",fposmod(i*.618034,1.))
+    puff.node.material_override=mat
+    puff.node.mesh=quad
+    cards.append(puff)
+   else:
+    puff.node.mesh=ember
+    sparks.append(puff)
+   puff.node.hide()
+   add_child(puff.node)
+  for j in 3:wheels.append(aircraft.get_node("Wheel"+str(j)))
+  var radial=aircraft.get_node("Radial")
+  var box=radial.get_aabb()
+  exhaust=radial.transform*(box.get_center()+box.size*Vector3(.32,-.29,.47))
+  setup_streaks()
+  reset()
+
+ func setup_streaks():
+  # Connect billows at high speed with one instanced batch, including both vortices.
+  var quad=QuadMesh.new()
+  quad.size=Vector2.ONE
+  var mat=ShaderMaterial.new()
+  mat.shader=Shader.new()
+  mat.shader.code="""
+shader_type spatial;
+render_mode unshaded,blend_mix,cull_disabled,depth_draw_never;
+uniform vec3 sunlight;
+varying float strength;
+void vertex(){
+ strength=mix(INSTANCE_CUSTOM.x,INSTANCE_CUSTOM.y,UV.x);
+}
+void fragment(){
+ float edge=1.-smoothstep(.0,.5,abs(UV.y-.5));
+ ALBEDO=sunlight;
+ ALPHA=strength*edge*smoothstep(1.5,9.,-VERTEX.z);
+}
+"""
+  quad.material=mat
+  streaks.transform_format=MultiMesh.TRANSFORM_3D
+  streaks.use_custom_data=true
+  streaks.mesh=quad
+  streaks.instance_count=2*SEGMENTS
+  var batch=MultiMeshInstance3D.new()
+  batch.multimesh=streaks
+  batch.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+  add_child(batch)
+  history.resize(3*SEGMENTS)
+
+ func reset():
+  active=false
+  random.seed=7239
+  for pool in [cards,sparks]:
+   for puff in pool:
+    puff.life=0.
+    puff.node.hide()
+  history.fill(Vector3.INF)
+  anchors.fill(Vector3.INF)
+  streaks.visible_instance_count=0
+  cursor=0
+  spark_cursor=0
+  head=0
+  remaining=0.
+  trail_dt=0.
+  smoke_dt=0.
+  spark_dt=0.
+  contact_dt=0.
+  side=1.
+
+ func illuminate(w):
+  if is_same(sky,w.sunlight):return
+  sky=w.sunlight
+  for puff in cards:
+   var mat=puff.node.material_override
+   mat.set_shader_parameter("sun",sky.sun)
+   mat.set_shader_parameter("sun_color",sky.sun_color)
+   mat.set_shader_parameter("storm",sky.storm)
+  var light=Vector3(.73,.82,.96).lerp(sky.sun_color,.48)*(1.-.38*sky.storm)
+  streaks.mesh.material.set_shader_parameter("sunlight",light)
+
+ func emit_card(level,at,velocity,kind,tint,width,growth,duration,power):
+  # A short wingtip puff can finish before an older contrail puff.
+  var limit=CAPACITY[level]
+  var slot=cursor%limit
+  var oldest=-1.
+  for i in limit:
+   var index=(cursor+i)%limit
+   var candidate=cards[index]
+   if candidate.life<=0.:
+    slot=index
+    break
+   var progress=candidate.age/candidate.life
+   if progress>oldest:
+    oldest=progress
+    slot=index
+  var puff=cards[slot]
+  cursor=(slot+1)%limit
+  puff.age=0.
+  puff.life=duration
+  puff.size=width
+  puff.growth=growth
+  puff.velocity=velocity
+  puff.opacity=power
+  puff.node.position=at
+  var mat=puff.node.material_override
+  mat.set_shader_parameter("mode",kind)
+  mat.set_shader_parameter("tint",tint)
+
+ func spark(at,velocity):
+  var puff=sparks[spark_cursor]
+  spark_cursor=(spark_cursor+1)%SPARKS
+  puff.age=0.
+  puff.life=random.randf_range(.09,.22)
+  puff.size=random.randf_range(.026,.055)
+  puff.velocity=velocity
+  puff.node.position=at
+
+ func move_pool(pool,dt,camera_pos,ember):
+  for puff in pool:
+   if puff.life<=0.:continue
+   puff.age+=dt
+   var u=puff.age/puff.life
+   var n=puff.node
+   if u>=1.:
+    puff.life=0.
+    n.hide()
+    continue
+   if ember:puff.velocity.y-=dt*9.8
+   n.position+=puff.velocity*dt
+   var size=puff.size+puff.growth*u
+   var dist=n.position.distance_squared_to(camera_pos)
+   n.visible=dist>maxf(.64,size*size*.52)
+   if not n.visible:continue
+   if ember:
+    n.scale=Vector3.ONE*size*(1.-.74*u)
+   else:
+    n.scale=Vector3.ONE*size
+    var mat=n.material_override
+    mat.set_shader_parameter("age",u)
+    mat.set_shader_parameter("power",puff.opacity*(1.-smoothstep(.16,1.,u))*smoothstep(size*size*.52,size*size*2.2,dist))
+
+ func propeller(g,dt,interval):
+  var f=g.f
+  var rpm=clampf(f.rpm,0.,1.)
+  if rpm<.04:return
+  var damaged=f.health<.45
+  smoke_dt-=dt
+  spark_dt-=dt
+  var outlet=g.plane.to_global(exhaust)
+  var aft=g.plane.basis.z
+  if smoke_dt<=0.:
+   smoke_dt=interval*lerpf(1.65,.75,rpm)
+   var flow=f.wind*.46+aft*(3.+rpm*5.)+Vector3(random.randf_range(-.48,.48),.56,random.randf_range(-.32,.32))
+   var tint=Vector3(.093,.086,.081) if damaged else Vector3(.49,.51,.55)
+   emit_card(g.preset,outlet,flow,0,tint,.43 if damaged else .26,2.46 if damaged else 1.34,.85 if damaged else .59,(.26+.66*rpm) if damaged else (.075+.16*rpm))
+  if spark_dt<=0. and (f.throttle>.89 or (not f.airborne and rpm>.72)) and rpm>.57:
+   spark_dt=interval*random.randf_range(1.8,4.1)
+   var kick=f.vel*.64+aft*random.randf_range(6.,11.)+Vector3.UP*random.randf_range(-1.2,1.2)
+   spark(outlet,kick)
+   if g.preset>=2:spark(outlet,kick+g.plane.basis.x*1.55)
+   emit_card(g.preset,outlet,kick,1,Vector3(.19,.12,.06),.14,.05,.13,.81)
+
+ func surface_wake(g,dt,interval):
+  contact_dt-=dt
+  var f=g.f
+  if contact_dt>0. or f.speed<=10.:return
+  if f.airborne and (f.pos.y> -5. or f.pos.y< -12.):return
+  var sea=g.world.height(f.pos.x,f.pos.z)< -12.
+  contact_dt=interval*1.3
+  side=-side
+  if sea:
+   var at=f.pos+g.plane.basis.x*side*1.7
+   at.y=-11.74
+   var spray=f.wind*.44+Vector3.UP*2.34+g.plane.basis.x*side*2.3
+   emit_card(g.preset,at,spray,2,Vector3(.82,.94,1.),1.8,4.4,.56,.54*(1.-smoothstep(-11.,-5.,f.pos.y)))
+  elif not f.airborne:
+   var wheel=wheels[2 if g.frame==0 else (0 if side<0. else 1)]
+   var at=wheel.to_global(wheel.get_aabb().get_center())+g.plane.basis.z*.42
+   at.y=g.world.height(at.x,at.z)+.19
+   emit_card(g.preset,at,f.wind*.54+Vector3.UP*.77,0,Vector3(.69,.59,.43),.58,2.,.64,.37*smoothstep(10.,35.,f.speed))
+
+ func jet_trails(g,dt,interval):
+  var f=g.f
+  var trail=f.pos.y>420. or f.speed>95.
+  var turn=absf(f.roll)>.55 or f.buffet>.15
+  if not trail and not turn and remaining<=0.:return
+  var period=interval if g.preset>=3 else interval*.82
+  var count=8+2*g.preset
+  if trail or turn:remaining=(count+1)*period
+  else:remaining-=dt
+  anchors[0]=g.plane.to_global(jet_outlet) if trail else Vector3.INF
+  anchors[1]=g.plane.to_global(tip*MIRROR) if turn else Vector3.INF
+  anchors[2]=g.plane.to_global(tip) if turn else Vector3.INF
+  trail_dt-=dt
+  if trail_dt<=0.:
+   trail_dt+=period
+   head=(head+1)%SEGMENTS
+   var lifetime=period*minf(count,CAPACITY[g.preset]*.5)-.018
+   for lane in 3:
+    var pos=anchors[lane]
+    history[head*3+lane]=pos
+    if not pos.is_finite():continue
+    if lane==0:
+     emit_card(g.preset,pos,f.wind*.62,2,Vector3(.87,.93,1.),1.32,6.5,lifetime,.56)
+    else:
+     emit_card(g.preset,pos,f.wind*.41,2,Vector3(.78,.90,1.),.29,1.24,lifetime*.47,.64)
+  var used=0
+  for lane in 3:
+   var start=anchors[lane]
+   var steps=count if lane==0 else count/2
+   for j in steps:
+    var end=history[((head-j+SEGMENTS)%SEGMENTS)*3+lane]
+    if start.is_finite() and end.is_finite():
+     var delta=end-start
+     var across=delta.cross(g.cam.position-start)
+     if across.length_squared()>.00001:
+      var u=float(j)/steps
+      var width=lerpf(.81,4.9,u) if lane==0 else lerpf(.16,.85,u)
+      var axis=across.normalized()
+      var basis=Basis(delta,axis*width,delta.cross(axis).normalized())
+      streaks.set_instance_transform(used,Transform3D(basis,(start+end)*.5))
+      var intensity=.36 if lane==0 else .55
+      streaks.set_instance_custom_data(used,Color((1.-u)*intensity,(1.-u-1./steps)*intensity,0.,1.))
+      used+=1
+    start=end
+  streaks.visible_instance_count=used
+
+ func advance(g,dt):
+  active=true
+  illuminate(g.world)
+  var interval=INTERVAL[g.preset]
+  if g.frame>=1 and g.frame<=4:propeller(g,dt,interval)
+  elif g.f.jet:jet_trails(g,dt,interval)
+  surface_wake(g,dt,interval)
+  move_pool(cards,dt,g.cam.position,false)
+  move_pool(sparks,dt,g.cam.position,true)
