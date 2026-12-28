@@ -1,0 +1,66 @@
+name: APK
+on:
+  push:
+    branches: [aerion]
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    env:
+      GODOT_VERSION: 4.8-stable
+      TEMPLATE_DIR: 4.8.stable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Godot ve export sablonlari
+        run: |
+          base=https://github.com/godotengine/godot-builds/releases/download/$GODOT_VERSION
+          curl -fLO $base/Godot_v${GODOT_VERSION}_linux.x86_64.zip
+          curl -fLO $base/Godot_v${GODOT_VERSION}_export_templates.tpz
+          unzip -q Godot_v${GODOT_VERSION}_linux.x86_64.zip -d "$HOME/godot"
+          mv "$HOME/godot/Godot_v${GODOT_VERSION}_linux.x86_64" "$HOME/godot/godot"
+          mkdir -p "$HOME/.local/share/godot/export_templates/$TEMPLATE_DIR"
+          unzip -q -j Godot_v${GODOT_VERSION}_export_templates.tpz -d "$HOME/.local/share/godot/export_templates/$TEMPLATE_DIR"
+      - name: Editor ayarlari
+        run: |
+          mkdir -p "$HOME/.config/godot"
+          cat > "$HOME/.config/godot/editor_settings-4.8.tres" <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/java_sdk_path = "$JAVA_HOME"
+          export/android/android_sdk_path = "$ANDROID_HOME"
+          EOF
+      - uses: actions/cache@v4
+        with:
+          path: ~/aerion.keystore
+          key: aerion-keystore-v1
+      - name: Imza anahtari
+        run: |
+          test -f "$HOME/aerion.keystore" || keytool -genkeypair -keystore "$HOME/aerion.keystore" \
+            -alias aerion -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass android -keypass android -dname "CN=Aerion"
+      - name: Derle ve imzala
+        working-directory: aerion/game
+        env:
+          GODOT_ANDROID_KEYSTORE_RELEASE_PATH: /home/runner/aerion.keystore
+          GODOT_ANDROID_KEYSTORE_RELEASE_USER: aerion
+          GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD: android
+        run: |
+          preset=$(awk -F'"' '/^name=/{n=$2} /^platform="Android"/{print n; exit}' export_presets.cfg)
+          test -n "$preset"
+          "$HOME/godot/godot" --headless --import
+          "$HOME/godot/godot" --headless --export-release "$preset" "$RUNNER_TEMP/raw.apk"
+          test -s "$RUNNER_TEMP/raw.apk"
+          tools="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          "$tools/zipalign" -f -p 4 "$RUNNER_TEMP/raw.apk" "$RUNNER_TEMP/aerion.apk"
+          "$tools/apksigner" sign --ks "$HOME/aerion.keystore" --ks-key-alias aerion \
+            --ks-pass pass:android --key-pass pass:android "$RUNNER_TEMP/aerion.apk"
+          "$tools/apksigner" verify "$RUNNER_TEMP/aerion.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aerion-apk
+          path: ${{ runner.temp }}/aerion.apk
