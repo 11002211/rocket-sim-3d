@@ -14,11 +14,28 @@ uniform vec2 cloud_shift;
 uniform float cloud_scale=.00017;
 uniform vec3 fog_color=vec3(.69,.79,.87);
 uniform float fog_scatter=.14;
-varying vec3 dir;
+varying highp vec3 dir;
 varying vec2 drift;
 void vertex(){
  dir=VERTEX;
  drift=CAMERA_POSITION_WORLD.xz*cloud_scale+TIME*cloud_drift;
+}
+// A broad wind-stretched envelope shared by the sky and ground shadows.
+float cloud_bank(vec2 uv){
+ vec2 along=vec2(dot(uv,vec2(.936,.351)),dot(uv,vec2(-.351,.936)));
+ float macro=texture(grain,along*vec2(.26,.45)+vec2(.38,.19)).r;
+ float group=texture(grain,along*vec2(.63,.96)).r;
+ return smoothstep(.405-.19*storm,.625-.16*storm,.73*macro+.27*group);
+}
+// Slice through a common cloud base and round each turret off at its own height.
+float cloud_mass(vec2 uv,float level,float bank){
+ vec2 p=uv+vec2(.013,-.007)*level;
+ float lobes=texture(grain,p*1.42).r;
+ float tufts=texture(grain,p*3.64+vec2(.047,.028)*level).r;
+ float crown=.63*lobes+.27*tufts+.1*texture(grain,p*8.7).r;
+ float top=smoothstep(.32,.75,crown)*(.33+.75*bank)+.17*storm;
+ float base=smoothstep(.0,.09,level);
+ return base*bank*smoothstep(.295,.51,crown+.15*storm)*(1.-smoothstep(top-.16,top+.07,level));
 }
 void fragment(){
  vec3 d=normalize(dir);
@@ -39,43 +56,48 @@ void fragment(){
  blue=mix(blue,vec3(.061,.086,.175),storm*.63);
  vec3 low=mix(horizon,vec3(.95,.31,.145),dusk*(.26+.56*forward)*clear_air);
  vec3 sky=mix(low,blue,height_mix);
- sky+=clear_air*gold*(.27*pow(forward,8.)+.85*mie+.21*dusk*air_mass);
+ sky+=clear_air*gold*(.27*pow(forward,8.)+.54*mie*smoothstep(.025,.2,h)+.21*dusk*air_mass);
  // Chord distance avoids thresholds that both round to 1 on mediump GPUs.
  vec3 separation=d-sun;
- float disc=1.-smoothstep(.00016,.00038,dot(separation,separation));
- sky+=mix(sun_color,vec3(1.),.56)*disc*2.3*clear_air;
+ float disc=1.-smoothstep(.00018,.00062,dot(separation,separation));
+ sky+=mix(sun_color,vec3(1.),.56)*disc*1.45*clear_air*smoothstep(.02,.19,h);
 
- // Four density bands, one sunward gradient and one gap sample shared by a ray.
+ float horizon_fade=smoothstep(.02,.22,h);
  vec2 projected=d.xz*(.095/(.075+h));
  vec2 uv=projected+drift;
- vec2 delta=projected-cloud_shift;
- vec2 radial=delta*inversesqrt(dot(delta,delta)+.000001);
- float base=texture(grain,uv).r;
- float mid=texture(grain,uv*2.26).r;
- float fine=texture(grain,uv*5.13).r;
- float detail=texture(grain,uv*11.9).r;
- float sunward=texture(grain,uv-radial*.016).r;
- float gap=texture(grain,cloud_shift+drift+radial*.165).r;
- float density=dot(vec4(base,mid,fine,detail),vec4(.53,.25,.13,.06))+.15*storm;
- float optical=smoothstep(.415,.73,density);
- float body=smoothstep(.435,.58,density)*smoothstep(.008,.135,h);
- float relief=clamp((base-sunward)*4.8+(fine-mid)*.45,-1.,1.);
- float exposed=clamp(.48+.56*relief-.58*optical,0.,1.);
- vec3 belly=mix(vec3(.215,.277,.397),vec3(.237,.144,.273),dusk);
- belly=mix(belly,overcast*vec3(.25,.30,.44),storm);
- vec3 lit=mix(vec3(1.,.965,.916),vec3(1.,.49,.244),dusk);
- lit=mix(lit,vec3(.51,.59,.71),storm*.89);
- vec3 cloud=mix(belly,lit,clamp(exposed+.39*(1.-optical),0.,1.));
- float lining=(1.-optical)*(.26+.74*max(relief,0.));
- cloud+=sun_color*clear_air*lining*(.26+1.62*pow(forward,10.)+2.3*mie);
- cloud*=.91+.18*detail;
- // Radial coordinates stay fixed along a shaft. Wind moves the occluding gaps.
- float gap_light=1.-smoothstep(.34,.58,gap+.09*storm);
- float fan=dot(radial,vec2(-sun.z,sun.x));
- float rays=gap_light*(.71+.18*sin(57.*fan)+.11*sin(104.*fan+gap*5.));
- rays*=smoothstep(.43,.96,mu)*smoothstep(.003,.09,h)*(1.-smoothstep(sun.y,sun.y+.15,h));
- sky+=gold*rays*clear_air*(.22+.22*dusk);
- vec3 color=mix(sky,cloud,body);
- vec3 haze=fog_color+sun_color*fog_scatter*pow(forward,8.)*clear_air;
+ // High ice filaments have a separate drift speed and much longer aspect ratio.
+ vec2 ice=projected*2.6+drift*.64;
+ ice=vec2(dot(ice,vec2(.93,.37)),dot(ice,vec2(-.37,.93)));
+ ice.y+=.038*texture(grain,ice*.52).r;
+ float veil=texture(grain,ice*vec2(.31,2.92)).r;
+ float threads=texture(grain,ice*vec2(.79,14.3)).r;
+ float cirrus=smoothstep(.47,.76,veil*.75+threads*.25)*(.15+.25*threads);
+ sky=mix(sky,mix(vec3(.94,.98,1.),gold,dusk),cirrus*clear_air*horizon_fade);
+
+ vec3 underside=mix(vec3(.24,.34,.49),vec3(.255,.176,.294),dusk);
+ underside=mix(underside,overcast*vec3(.27,.35,.46),storm);
+ vec3 cap=mix(vec3(1.08,1.04,.964),vec3(1.15,.64,.31),dusk);
+ cap=mix(cap,vec3(.51,.59,.71),storm*.86);
+ vec3 rim=mix(vec3(.98,.985,1.),gold,.35+.61*dusk);
+ float scatter=(.12+.78*pow(forward,12.)+.37*mie)*clear_air;
+ // Integrate opacity from the flat base up. Sunward extinction shades the lobes.
+ vec3 cloud=vec3(0.);
+ float transmission=1.;
+ for(int i=0;i<10;i++){
+  float level=(float(i)+.5)*.1;
+  vec2 at=uv+projected*(level*.66);
+  float bank=cloud_bank(at);
+  float mass=cloud_mass(at,level,bank);
+  vec2 light_uv=at+cloud_shift*.205;
+  float shadow=cloud_mass(light_uv,level+.23,cloud_bank(light_uv));
+  float light=clamp(.19+.75*level+.68*(mass-shadow)-.51*shadow,0.,1.);
+  vec3 radiance=mix(underside,cap,light);
+  radiance+=rim*scatter*(1.-shadow)*(1.-.72*mass);
+  float opacity=1.-exp(-mass*(.78+.35*storm));
+  cloud+=radiance*transmission*opacity;
+  transmission*=1.-opacity;
+ }
+ vec3 color=mix(sky,sky*transmission+cloud,horizon_fade);
+ vec3 haze=fog_color+sun_color*fog_scatter*pow(forward,10.)*.72*clear_air;
  ALBEDO=mix(haze,color,smoothstep(0.,.105,h));
 }

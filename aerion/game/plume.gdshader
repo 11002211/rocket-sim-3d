@@ -35,14 +35,19 @@ void fragment(){
  vec3 smoke=mix(shadow,warm,light*(1.-.42*storm));
  smoke+=sun_color*rim*.54*(1.-.7*storm);
  smoke*=.79+.43*b;
- if(mode==1){
+ if(mode==2){
+  float feather=smoothstep(0.,.72,1.-r2);
+  float mist=clamp(.70+.38*(billow-.5),0.,1.);
+  mask=feather*mist*(1.-.46*r2);
+  ALBEDO=mix(smoke,tint,.79);
+ }else if(mode==1){
   float temp=clamp(1.02-age*.91-.54*r2+.44*(billow-.5)+.13*q.y,0.,1.);
   vec3 fire=mix(smoke*.57,vec3(.89,.145,.012),smoothstep(.13,.39,temp));
-  fire=mix(fire,vec3(1.46,.63,.036),smoothstep(.37,.68,temp));
-  fire=mix(fire,vec3(1.85,1.47,.82),smoothstep(.65,.94,temp));
+  fire=mix(fire,vec3(1.18,.48,.04),smoothstep(.37,.68,temp));
+  fire=mix(fire,vec3(1.36,.92,.42),smoothstep(.65,.94,temp));
   ALBEDO=fire;
  }else{
-  ALBEDO=mode==2 ? mix(smoke,tint,.51) : smoke;
+  ALBEDO=smoke;
  }
- ALPHA=clamp(mask*power*(mode==2 ? .85 : 1.42),0.,1.);
+ ALPHA=clamp(mask*power*(mode==2 ? .76 : 1.42),0.,1.);
 }

@@ -5,7 +5,7 @@ const INV_RATE=1./RATE
 const IDLE=[0.,12.,16.,18.,22.,129.,158.,183.]
 const REDLINE=[0.,65.,84.,96.,113.,734.,912.,1080.]
 const BLADE=[0.,2.,3.,2.,4.,0.,0.,0.]
-const DURATIONS={"click":.041,"confirm":.19,"flap":.61,"gear":1.52,"touch":.46,"boom":.87,"thunder":2.6}
+const DURATIONS={"click":.041,"confirm":.19,"flap":.61,"gear":1.52,"touch":.46,"boom":.87,"thunder":2.6,"scrape":.95,"snap":.34,"splash_skip":.68}
 var out
 var mix=PackedVector2Array()
 var queue=[]
@@ -29,6 +29,13 @@ var alarm_time=0.
 var sonic_armed=true
 var thunder_in=5.
 var last_touch=-1.
+var last_damage=-1.
+var last_health=1.
+var skip_played=false
+var exhaust_phase=0.
+var flex_phase=0.
+var strain=0.
+var rumble=0.
 
 func _ready():
  if AudioServer.get_driver_name()=="Dummy":return
@@ -54,12 +61,29 @@ func start_flight():
  sonic_armed=true
  thunder_in=rng.randf_range(3.,7.)
  last_touch=-1.
+ last_health=1.
+ last_damage=-1.
+ skip_played=false
  queue.clear()
  cue("click")
 
 func flight_events(f,was_airborne,storm,dt):
  if not out:return
- if was_airborne and (not f.airborne or (f.agl<.01 and f.vel.y>.32 and f.touch_speed>3.7)) and f.t-last_touch>.25:
+ var drop=last_health-f.health
+ last_health=f.health
+ if f.damage_mode=="skip" and not skip_played:
+  cue("splash_skip")
+  skip_played=true
+  last_touch=f.t
+  last_damage=f.t
+ elif f.t-last_damage>.28:
+  if f.damage_mode=="belly":
+   cue("scrape")
+   last_damage=f.t
+  elif drop>.055 or f.damage_mode in ["gear","wing"]:
+   cue("snap")
+   last_damage=f.t
+ if f.damage_mode=="" and was_airborne and (not f.airborne or (f.agl<.01 and f.vel.y>.32 and f.touch_speed>3.7)) and f.t-last_touch>.25:
   last_touch=f.t
   cue("touch",clampf(f.touch_speed/5.,.12,1.),clampf(f.speed/63.,0.,1.))
  if f.speed<294.:sonic_armed=true
@@ -108,6 +132,16 @@ func mix_events(frames):
     angle+=TAU*INV_RATE*(1270.-764.*u)*(.68+.32*speed)
     v=level*.46*sin(t*384.)*exp(-19.*t)
     v+=speed*(.14*sin(angle)+.3*noise)*exp(-8.*t)*smoothstep(0.,.015,t)
+   elif kind==&"scrape":
+    noise+=.22*(n-noise)
+    angle+=TAU*INV_RATE*(1150.-630.*u+62.*noise)
+    v=(.29*(n-noise)+.11*sin(angle)+.24*noise)*(.74+.26*sin(t*83.))*level*(1.-u)
+   elif kind==&"snap":
+    noise+=.48*(n-noise)
+    v=level*(.76*noise*exp(-57.*t)+.24*sin(t*2100.)*exp(-19.*t)+.33*n*exp(-98.*absf(t-.044)))
+   elif kind==&"splash_skip":
+    noise+=.095*(n-noise)
+    v=level*(1.4*noise+.16*n+.28*sin(t*(480.-211.*u))*exp(-13.*t))*smoothstep(0.,.008,t)*(1.-u)
    elif kind==&"boom":
     noise+=.068*(n-noise)
     var shock=t if t<.089 else t-.089
@@ -147,6 +181,9 @@ func update(f,flying,cockpit,storm):
   var whistle=1.87+idx*.062
   var piston=.12+.049*idx
   var alarm=.065*f.buffet*effect_gain if flying and f.buffet>.21 else 0.
+  var compressor=smoothstep(.62,1.,rpm)
+  var flex=maxf(smoothstep(3.2,6.,f.g),smoothstep(.25,.9,f.buffet))*effect_gain if flying else 0.
+  var roar=smoothstep(210.,320.,f.speed) if jet else 0.
   var inside=1. if cockpit else 0.
   for j in frames:
    amp+=(power-amp)*.003
@@ -164,7 +201,8 @@ func update(f,flying,cockpit,storm):
    var engine=0.
    if jet:
     turbine=fmod(turbine+frequency*whistle*INV_RATE,1.)
-    engine=.205*sin(x)+.064*sin(TAU*turbine)+1.04*hiss+.17*n+low*1.03
+    var whine=(.046+.094*compressor)*sin(TAU*turbine+.19*hiss)
+    engine=tanh(.205*sin(x)+1.14*hiss+.13*n+low*1.52)+whine
     if burner>0.:
      bass=fmod(bass+(43.+21.*rpm+low*11.)*INV_RATE,1.)
      engine+=burner*(.42*sin(TAU*bass)+1.93*low+.11*n)
@@ -174,12 +212,23 @@ func update(f,flying,cockpit,storm):
     var prop=sin(x*blade_count)
     engine=.46*sin(x)+piston*sin(2.*x)+.135*sin(3.*x)+.09*prop
     engine+=(pulse-.2)*(.86-.48*rpm)+hiss*(.33+.7*pulse+.39*rpm+.23*prop)
+    exhaust_phase=fmod(exhaust_phase+frequency*.5*INV_RATE,1.)
+    engine+=(.09+.21*rpm)*sin(TAU*exhaust_phase)*(.8+.2*prop)
+    engine=tanh(engine*1.35)
    var tone=0.
    if alarm>0.:
     alarm_time=fmod(alarm_time+INV_RATE,1.)
     tone=alarm*sin(TAU*690.*alarm_time)*smoothstep(.08,.18,sin(TAU*4.*alarm_time))
    var center=wind_gain*(hiss+low*.88)+wet*(.049*n+.082*hiss)
    var stereo=side*wind_gain*.41+wet*(.026*width+.052*side)
+   rumble+=.009*(n-rumble)
+   center+=wind_gain*roar*2.6*rumble
+   strain+=(flex-strain)*.002
+   if strain>.0001:
+    flex_phase=fmod(flex_phase+(57.+22.*strain+9.*low)*INV_RATE,1.)
+    var flex_angle=TAU*flex_phase
+    center+=strain*(.036*sin(flex_angle)+.11*rumble)
+    stereo+=strain*(.023*sin(3.*flex_angle+.5*side)+.047*side)
    var left=center-stereo
    var right=center+stereo
    cabin_l+=(left-cabin_l)*.089

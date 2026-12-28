@@ -45,9 +45,10 @@ func btn(x,y,width,title,action,hot=false,height=56):
  label(x+width/2,y+height/2+6,title,17,ink if hot else white,true,1)
  buttons.append([Rect2(x,y,width,height),action])
 func shade(top):
- for i in 70:
-  var a=1.-i/70.
-  draw_rect(Rect2(0,i*4 if top else h-i*4-4,w,4),Color(.017,.061,.115,.84*a*a))
+ var band=280./16.
+ for i in 16:
+  var a=1.-(i+.5)/16.
+  draw_rect(Rect2(0,i*band if top else h-(i+1)*band,w,band),Color(.017,.061,.115,.84*a*a))
 func logo():
  for s in [-1,1]:
   for j in 3:
@@ -73,7 +74,7 @@ func home():
  btn(47,y+23,139,"Filo","fleet",false,65)
  btn(196,y+23,144,"Atölye","garage",false,65)
  draw_line(Vector2(362,y+21),Vector2(362,y+90),Color('385262'),2)
- label(387,y+36,"GÖREV %02d     /     %s KR"%[g.job+1,g.JOBS[g.job][2]] if g.job>=0 else ("KEŞİF" if g.job==-1 else g.ZONES[g.zone].to_upper()),15,gold,true)
+ label(387,y+36,"GÖREV %02d     /     %s KR"%[g.job+1,g.job_reward(g.job)] if g.job>=0 else ("KEŞİF" if g.job==-1 else g.ZONES[g.zone].to_upper()),15,gold,true)
  label(386,y+72,g.JOBS[g.job][0] if g.job>=0 else ("Serbest uçuş" if g.job==-1 else g.Contract.TASKS[g.task]),22,white,true)
  btn(w-445,y+23,165,"Görevler","jobs",false,65)
  btn(w-270,y+23,221,"UÇUŞA BAŞLA   ›","launch",true,65)
@@ -91,7 +92,7 @@ func garage():
   label(47,y+45,("Yeni motoru gör  ›" if not g.motor_demo else "Eski motora dön  ‹") if j==0 else g.DESC[j],15,mint if j==0 else grey)
   if j==0:buttons.append([Rect2(40,y,250,68),"engine"])
   for k in 5:box(48+46*k,y+55,40,4,gold if k<lv else Color('334d5f'),2)
-  var cost=150*(lv+1)
+  var cost=g.part_cost(lv)
   if j==0 and g.frame==0:label(382,y+34,"Motorsuz",16,grey,true,1)
   else:btn(313,y+3,139,"Tam" if lv>=5 else "+  %s KR"%cost,"part"+str(j),lv<5 and cost<=g.cash,54)
  if g.motor_demo:
@@ -179,10 +180,12 @@ func jobs():
   label(x+55,y+27,"%02d"%(n+1),17,grey if locked else gold,true,1)
   if done:checkmark(x+55,y+44)
   label(x+88,y+26,g.JOBS[n][0],19,col,true)
-  label(x+88,y+49,g.JOBS[n][1],15,col if locked else grey)
+  var description=g.JOBS[n][1]
+  label(x+88,y+49,description,14,col if locked else grey)
+  label(x+295,y+26,"Min: %s"%g.TYPES[g.MIN_FRAME[n]],13,col if locked else gold,true)
   label(x+537,y+29,g.ZONES[REGIONS[n]],15,grey,true,2)
   badge(x+550,y+19,112,WEATHER[weather],SKY_COLORS[weather])
-  label(x+765,y+38,"%d KR"%g.JOBS[n][2],17,grey if locked else gold,true,2)
+  label(x+765,y+38,"%d KR"%g.job_reward(n),17,grey if locked else gold,true,2)
   if not locked:btn(x+783,y+6,111,"Seçildi" if selected else "Seç","job"+str(n),selected,50)
   else:label(x+839,y+38,"Kilitli",16,grey,true,1)
  btn(x+24,h-113,188,"1 – 8" if page else "9 – 16","page")
@@ -220,9 +223,9 @@ func contracts():
   if checked:
    box(px+306,py+11,119,56,Color("174e4d"),11)
    checkmark(px+329,py+39)
-   label(px+347,py+45,"Bitti",17,mint,true)
+   label(px+347,py+45,"%d KR"%g.Contract.payout(i,g.zone,true),16,mint,true)
    buttons.append([Rect2(px+306,py+11,119,56),"task"+str(i)])
-  else:btn(px+306,py+11,119,"%d KR"%(440+i*85+g.zone*39),"task"+str(i),true)
+  else:btn(px+306,py+11,119,"%d KR"%g.Contract.payout(i,g.zone),"task"+str(i),true)
  btn(x+25,h-115,433,"Kariyer","jobs")
  btn(x+479,h-115,433,"Hangar","home")
 
@@ -307,11 +310,12 @@ func flight():
  if g.contract and not g.contract.done:
   var task=g.contract
   msg=task.status(g)
+  if g.task==5:msg+="  •  Kalan %d%%" % int((g.f.fuel-.65)*100)
   if task.ACTIONS[g.task]!="":
    var distance=task.error(g).length()
    btn(w*.5-138,h-205,276,task.ACTIONS[g.task]+"  •  %d m"%distance,"drop",distance<=task.radius and not task.drop)
    label(w*.5,h-122,"Sarıyken dokun" if not task.drop else "Yük havada",16,white,true,1)
- if g.job==4:msg+="   %d / 450"%g.low_dist
+ if g.job==4:msg+="   %d / 900"%g.low_dist
  if g.gate<g.gates.size():
   var d=g.gates[g.gate].position-f.pos
   msg+="     %d m"%d.length()
@@ -385,6 +389,7 @@ func _draw():
   'end','pause':modal()
   'impact':
    shade(false)
+   btn(w-139,h-76,111,"Atla","skip_impact",false,50)
    label(w/2,h-73,game.result.to_upper(),28,gold,true,1)
    label(w/2,h-37,game.damage_note,18,white,true,1)
   'replay':
@@ -416,6 +421,10 @@ func action(a):
    g.menu(a)
    g.save()
   'resume_profile':g.resume_profile()
+  'skip_impact':
+   if g.state=='impact':
+    if g.breakdown and g.breakdown.flash:g.breakdown.flash.light_energy=0.
+    g.state='end'
   'launch':g.launch()
   'drop':
    if g.contract:g.contract.execute(g)
@@ -520,7 +529,7 @@ func action(a):
     if i==0 and g.frame==0:
      g.toast("Planörde motor yok")
      return
-    var price=150*(g.parts[i]+1)
+    var price=g.part_cost(g.parts[i])
     if g.parts[i]<5 and g.cash>=price:
      g.can_resume=false
      g.cash-=price

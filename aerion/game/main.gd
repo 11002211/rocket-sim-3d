@@ -3,23 +3,24 @@ const Flight=preload("res://flight.gd")
 const TYPES=["Martı","Kırlangıç","Turna","Kuzgun","Alaca","Poyraz","Şimşek","Anka"]
 const ERAS=["Planör","Çift kanat","Radyal motor","Tek kanat","Yarış uçağı","Turbojet","Süpersonik","Delta jet"]
 const JOBS=[
- ["Yerden kesil","Pistten kalk ve 20 m yüksekliğe ulaş.",500],
- ["İlk sefer","Havada 800 m yol al.",550],
- ["Bulut yolu","Deniz seviyesinden 160 m yüksekliğe tırman.",600],
+ ["Yerden kesil","Pistten kalk ve yerden 35 m’yi aş.",500],
+ ["İlk sefer","Havada 1.600 m’yi aş.",550],
+ ["Bulut yolu","Deniz seviyesinden 260 m yüksekliğe tırman.",600],
  ["Posta hattı","Üç altın halkadan sırayla geç.",750],
- ["Alçak geçiş","Yerden 8–45 m yüksekte toplam 450 m uç.",800],
+ ["Alçak geçiş","Yerden 8–45 m yüksekte 900 m’den fazla uç.",800],
  ["Yamaç rüzgârı","Yan rüzgârda üç halkadan geç.",850],
- ["Sessiz kanat","Martı planörüyle 1.500 m süzül.",950],
+ ["Sessiz kanat","Martı planörüyle 2.400 m süzül.",950],
  ["Son yaklaşma","Havadan başla ve çim piste in.",1000],
- ["Sabah ekspresi","Düz uçuşta 210 km/sa hıza ulaş.",1200],
+ ["Sabah ekspresi","2,5 sn en az 210 km/sa, dikey hız 6 m/sn altında.",1200],
  ["Dağ postası","Dört halkadan geçerek dağ hattını tamamla.",1300],
  ["Kırık pusula","Fırtınada 400 m irtifaya ulaş.",1400],
  ["Güvenli dönüş","Motor kapalıyken piste yumuşak iniş yap.",1500],
- ["Jet çağı","500 km/sa hıza ulaş.",1600],
+ ["Jet çağı","Havada 620 km/sa hıza ulaş.",1600],
  ["Göğe doğru","1.200 m irtifaya tırman.",1800],
- ["Fırtına hattı","Fırtınada 3 km uç ve gövdeyi koru.",1900],
- ["Ufuk çizgisi","Düz uçuşta 950 km/sa hıza ulaş.",2300]]
-const COST=[0,0,850,1450,2100,2900,3650,4600]
+ ["Fırtına hattı","Fırtınada 4.500 m’yi aş, gövde %85’in üstünde kalsın.",1900],
+ ["Ufuk çizgisi","Takımı topla. 3 sn en az 950 km/sa, dikey hız 6 m/sn altında.",2300]]
+const MIN_FRAME=[1,1,1,1,1,1,0,0,2,2,2,0,5,5,5,7]
+const COST=[0,0,1100,2100,3400,5200,7600,10800]
 const LABELS=["Motor","Kanat","Gövde","Depo","Kaplama","Kumanda","Amortisör"]
 const DESC=["Daha fazla itki • daha ağır","Alan artar • kanat genişler","Daha hafif iskelet","Ek yakıt • daha ağır","Daha az sürükleme","Daha hızlı tepki","Daha sert inişlere dayanır"]
 var world=preload("res://world.gd").new()
@@ -60,6 +61,8 @@ var stick=Vector2.ZERO
 var sim_time=0.
 var flying_dist=0.
 var low_dist=0.
+var hold_t=0.
+var gear_warned=false
 var gate=0
 var gates=[]
 var win=false
@@ -182,6 +185,10 @@ func bind_exhaust():
  var bounds=burner.get_aabb()
  nozzle=bounds.get_center()
  nozzle.z=bounds.position.z
+ # The two mouths share the same radius and local Z plane as the flame.
+ var offset=Vector3.RIGHT*(bounds.size.x-bounds.size.y)*.5
+ air_fx.left_mouth=burner_rest*(nozzle-offset)
+ air_fx.right_mouth=burner_rest*(nozzle+offset)
  flame.shader=Shader.new()
  flame.shader.code="""
 shader_type spatial;
@@ -196,22 +203,23 @@ void fragment(){
  float t=clamp(local_pos.z/extent.z,0.,1.);
  float radius=extent.y*.5;
  vec2 delta=vec2(abs(local_pos.x)-(extent.x*.5-radius),local_pos.y);
- float axis=1.-smoothstep(.17,.91,length(delta)/radius);
- float side=smoothstep(.18,.96,abs(dot(NORMAL,VIEW)));
- float core=max(axis,side)*(1.-smoothstep(.52,1.,t));
- vec3 shell=mix(vec3(1.,.22,.035),vec3(1.,.49,.085),heat);
- vec3 hot=mix(vec3(1.,.76,.32),vec3(.63,.86,1.28),heat);
+ float radial=length(delta)/radius;
+ float axis=1.-smoothstep(.06,.64,radial);
+ float side=smoothstep(.12,.9,abs(dot(NORMAL,VIEW)));
+ float core=axis*side*(1.-smoothstep(.5,.94,t));
+ vec3 shell=vec3(1.,.28,.05);
+ vec3 amber=vec3(1.48,.78,.16);
+ vec3 violet=vec3(.38,.32,1.34);
+ float cell=abs(fract(t*(4.1-.55*heat))-.5)*2.;
+ float ring=abs(cell-.82*radial);
+ float shock=(1.-smoothstep(.035,.16+fwidth(ring),ring))*heat*(1.-smoothstep(.58,.98,t));
+ vec3 jet=mix(shell,amber,core);
+ jet=mix(jet,mix(amber,violet,smoothstep(.02,.36,t)),shock);
  ALBEDO=vec3(0.);
  SPECULAR=0.;
- float phase=t*(3.65-.62*heat);
- float cell=abs(fract(phase)-.5)*2.;
- float radial=length(delta)/radius;
- float shock=1.-smoothstep(.04,.27,abs(cell-.84*radial));
- shock*=heat*(1.-smoothstep(.46,.98,t));
- vec3 pilot=mix(vec3(.93,.25,.048),vec3(.15,.45,.96),core);
- vec3 jet=mix(shell,hot,core)*(.91+.72*heat)+vec3(.38,.72,1.24)*shock;
- EMISSION=mix(pilot*(.38+.46*idle),jet,smoothstep(.0,.38,heat));
- ALPHA=mix(.47*idle,.64+.34*core+.19*shock,heat)*(1.-smoothstep(.67,1.,t));
+ EMISSION=jet*mix(.36+.38*idle,1.,heat);
+ float opacity=mix(.48*idle,.59+.21*core+.17*shock,heat);
+ ALPHA=opacity*(1.-smoothstep(.6,1.,t));
 }
 """
  flame.set_shader_parameter("origin",nozzle)
@@ -219,20 +227,26 @@ void fragment(){
  burner.material_override=flame
  burner.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
  exhaust_light.shadow_enabled=false
- exhaust_light.omni_range=2.35
- exhaust_light.position=burner_rest*nozzle+Vector3(0,.12,.28)
  exhaust_light.visible=false
  plane.add_child(exhaust_light)
 
 func update_burner():
- var firing=frame==7 and f.rpm>.06
- burner.visible=firing
- exhaust_light.visible=firing and f.rpm>.81
- if not firing:return
- var idle=smoothstep(.06,.83,f.rpm)
- var heat=smoothstep(.81,.995,f.rpm)
+ var rpm=clampf(f.rpm,0.,1.)
+ var twin=frame==7
+ var single=frame==5 or frame==6
+ burner.visible=twin and rpm>.50
+ exhaust_light.visible=burner.visible or (single and rpm>.08)
+ if not exhaust_light.visible:return
  var pulse=1.+.035*sin(sim_time*48.)+.018*sin(sim_time*79.)
- var length_factor=(.044+.105*idle+1.12*heat)*pulse
+ if single:
+  exhaust_light.position=air_fx.jet_outlet
+  exhaust_light.omni_range=1.18
+  exhaust_light.light_color=Color("ff883d")
+  exhaust_light.light_energy=.74*smoothstep(.08,1.,rpm)*pulse
+  return
+ var idle=smoothstep(.50,.86,rpm)
+ var heat=.78+.22*smoothstep(.86,1.,rpm) if rpm>.86 else 0.
+ var length_factor=(.025+.055*idle+1.12*heat)*pulse
  # Stretch about the nozzle mouths, not the aircraft origin.
  var pose=burner_rest
  pose.basis.z*=length_factor
@@ -240,8 +254,10 @@ func update_burner():
  burner.transform=pose
  flame.set_shader_parameter("heat",heat)
  flame.set_shader_parameter("idle",idle)
- exhaust_light.light_color=Color("ff8029").lerp(Color("abcfff"),heat)
- exhaust_light.light_energy=(1.28*heat+1.06*heat*heat)*pulse
+ exhaust_light.position=burner_rest*nozzle+Vector3(0,.12,.28)
+ exhaust_light.omni_range=2.35
+ exhaust_light.light_color=Color("ff7028").lerp(Color("ffab56"),heat)
+ exhaust_light.light_energy=(.43*idle+1.04*heat)*pulse
 
 func bind_lamps():
  lamp_mesh.radius=.047
@@ -334,7 +350,7 @@ func _ready():
   blades.append(ghost)
   plane.add_child(ghost)
  add_child(cam)
- cam.far=12800.
+ cam.far=40000.
  cam.near=.045
  cam.current=true
  hud.game=self
@@ -416,14 +432,12 @@ func toast(msg):
  notify_left=2.6
 func apply_settings():
  var vp=get_viewport()
- var mobile=OS.has_feature("mobile")
- vp.scaling_3d_scale=[.46,.55,.64,.71,.78][preset] if mobile else [.57,.71,.9,1.,1.][preset]
- vp.msaa_3d=[0,0,0,1,1][preset] if mobile else [0,0,1,1,2][preset]
+ vp.scaling_3d_scale=1.
+ vp.msaa_3d=Viewport.MSAA_4X if preset>=3 else Viewport.MSAA_2X
  world.set_quality(preset)
  world.solar.shadow_enabled=preset>0
- if preset>0:
-  world.solar.directional_shadow_max_distance=([0,55,85,112,145] if mobile else [0,67,115,170,225])[preset]
- Engine.max_fps=30 if preset<=2 and OS.has_feature("mobile") else 60
+ world.solar.directional_shadow_max_distance=[280.,300.,320.,340.,360.][preset]
+ Engine.max_fps=60
 func set_weather(i):
  world.weather([.84,.07,.54][i],[0.,0.,.88][i])
 const PAINT=["a51f18","0e4874","236247","eaa325","26343e","e9dfbb","ff531b","146470","562637","e3e6ed","655487","155cb4","90ad3e","b46930","323268","9c1849","63bccc","1e2024"]
@@ -438,6 +452,13 @@ var alert
 var breakdown
 var damage_note=""
 var at_impact=[]
+func part_cost(lv):
+ return [220,460,820,1350,2100][clampi(lv,0,4)]
+
+func job_reward(n):
+ var repeat_job=n<unlocked or (n==15 and final_complete)
+ return int(JOBS[n][2]*.25) if repeat_job else JOBS[n][2]
+
 func price(i):
  return 90+35*(i%6)
 func configure():
@@ -617,15 +638,21 @@ func resume_profile():
  save()
  toast("Kuzgun hazır   •   4. görev açıldı")
 func launch():
+ hold_t=0.
+ gear_warned=false
+ if job==6:
+  frame=0
+ elif job>=0 and frame<MIN_FRAME[job]:
+  toast("En az %s gerekiyor" % TYPES[MIN_FRAME[job]])
+  return
  clear_contract()
  sound.start_flight()
  for g in gates:g.queue_free()
  gates.clear()
- if job==6:frame=0
  if job>=0:world.sector([0,0,1,0,3,0,2,0,3,1,4,0,5,1,6,7][job])
  else:world.sector(zone)
 
- if frame==0 and job not in [-1,6,7,11]:frame=1
+ if frame==0 and job==-2:frame=1
  configure()
  state='fly'
  stick=Vector2.ZERO
@@ -639,6 +666,10 @@ func launch():
  events=0
  prev_air=f.airborne
  f.throttle=1. if frame else 0.
+ if job==6:
+  # Start the unpowered glide downwind, keeping the launch speed and altitude.
+  f.heading=PI
+  f.vel.z=absf(f.vel.z)
  if job in [7,11]:
   set_weather(0)
   f.pos=Vector3(0,54,875)
@@ -704,11 +735,14 @@ func finish(reason,ok=false):
  stats[frame][0]+=int(f.t)
  stats[frame][1]+=int(flying_dist)
  stats[frame][2]+=int(not f.crash.is_empty())
- earned=mini(975,int(flying_dist*.135))
+ earned=mini(240,int(flying_dist*.035)) if ok else 0
  if ok and contract:
-  earned+=contract.reward()
- elif ok:
-  earned+=JOBS[job][2]
+  var key=contract.zone*12+contract.kind
+  var repeated=key in completed
+  earned+=contract.reward(repeated)
+  if not repeated:completed.append(key)
+ elif ok and job>=0:
+  earned+=job_reward(job)
   unlocked=mini(15,maxi(unlocked,job+1))
  cash+=earned
  save()
@@ -719,7 +753,7 @@ func mission(dt):
  if f.crash!='':
   finish(f.crash)
   return
- if maxf(absf(f.pos.x),absf(f.pos.z))>5900:
+ if maxf(absf(f.pos.x),absf(f.pos.z))>18000.:
   finish('Bölge sınırı')
   return
  if f.agl<28 or (world.region==4 and f.agl<210):
@@ -733,26 +767,33 @@ func mission(dt):
   return
  var done=false
  match job:
-  0:done=f.agl>20
-  1:done=flying_dist>800
-  2:done=f.pos.y>=160
+  0:done=f.agl>35
+  1:done=flying_dist>1600
+  2:done=f.pos.y>=260
   3,5,9:
    if gate<gates.size() and f.pos.distance_to(gates[gate].position)<41:
     gates[gate].visible=false
     gate+=1
     done=gate==gates.size()
     toast("Halka %d / %d"%[gate,gates.size()])
-  4:done=low_dist>450
-  6:done=flying_dist>=1500
+  4:done=low_dist>900
+  6:done=flying_dist>=2400
   7,11:
    if prev_air and not f.airborne:
     done=absf(f.pos.x)<15 and absf(f.pos.z)<650 and (job==7 or f.touch_speed<3.8)
     if not done:finish('Pist dışı veya sert iniş')
-  8,15:done=f.speed*3.6>=(210 if job==8 else 950) and absf(f.vel.y)<8 and f.airborne
+  8,15:
+   var gear_down=job==15 and f.gear>.2
+   if gear_down and f.airborne and not gear_warned:
+    toast("İniş takımını topla")
+    gear_warned=true
+   var steady=f.airborne and absf(f.vel.y)<6 and f.speed*3.6>=(210 if job==8 else 950)
+   hold_t=hold_t+dt if steady and not gear_down else 0.
+   done=hold_t+1e-6>=(2.5 if job==8 else 3.)
   10:done=f.pos.y>=400
-  12:done=f.speed*3.6>=500 and f.airborne
+  12:done=f.speed*3.6>=620 and f.airborne
   13:done=f.pos.y>=1200
-  14:done=flying_dist>3000 and f.health>.8
+  14:done=flying_dist>4500 and f.health>.85
  prev_air=f.airborne
  if done:finish("Görev tamamlandı",true)
 func update_gauges(dt,snap=false):
@@ -938,6 +979,9 @@ func _process(dt):
  if state=='fly' and job==-1:
   if events%6==0:world.weather(.5+.46*cos(f.t*.011+(PI if weather_id==1 else 0.)),[0.,0.,.85][weather_id])
  if state=='impact':notify_left=0.
+ if state=='end' and contract and contract.done and contract.spray_left>0.:
+  contract.spray_left-=dt
+  air_fx.move_pool(air_fx.cards,dt,cam.position,false)
  if state!='pause':
   update_lamps()
   world.tick(dt,cam.position,f.wind if f.wind.length_squared()>.01 else Vector3(.8,0,.25))
@@ -968,9 +1012,12 @@ class FlightFX extends Node3D:
  var wheels=[]
  var cards=[]
  var sparks=[]
+ const LANES=4
+ var left_mouth=Vector3.ZERO
+ var right_mouth=Vector3.ZERO
  var streaks=MultiMesh.new()
  var history=PackedVector3Array()
- var anchors=PackedVector3Array([Vector3.INF,Vector3.INF,Vector3.INF])
+ var anchors=PackedVector3Array()
  var head=0
  var trail_dt=0.
  var remaining=0.
@@ -1083,7 +1130,7 @@ void fragment(){
   condensation.material_override.set_shader_parameter("age",u)
 
  func setup_streaks():
-  # Connect billows at high speed with one instanced batch, including both vortices.
+  # One fixed batch for two nozzle ribbons and two wingtip vortices.
   var quad=QuadMesh.new()
   quad.size=Vector2.ONE
   var mat=ShaderMaterial.new()
@@ -1094,24 +1141,30 @@ render_mode unshaded,blend_mix,cull_disabled,depth_draw_never;
 uniform vec3 sunlight;
 varying float strength;
 void vertex(){
- strength=mix(INSTANCE_CUSTOM.x,INSTANCE_CUSTOM.y,UV.x);
+ // Adjacent quads share an identical offset at the joint, even in a turn.
+ vec3 offset=mix(MODELVIEW_MATRIX[1].xyz,mat3(VIEW_MATRIX)*INSTANCE_CUSTOM.xyz,UV.x);
+ MODELVIEW_MATRIX[1].xyz=offset;
+ strength=length(offset)*INSTANCE_CUSTOM.w;
 }
 void fragment(){
- float edge=1.-smoothstep(.0,.5,abs(UV.y-.5));
+ float edge=1.-smoothstep(0.,.5,abs(UV.y-.5));
+ float dist=length(VERTEX);
+ float fade=smoothstep(1.5,7.,dist)*(1.-smoothstep(260.,880.,dist));
  ALBEDO=sunlight;
- ALPHA=strength*edge*smoothstep(1.5,9.,-VERTEX.z);
+ ALPHA=strength*pow(edge,1.8)*fade;
 }
 """
   quad.material=mat
   streaks.transform_format=MultiMesh.TRANSFORM_3D
   streaks.use_custom_data=true
   streaks.mesh=quad
-  streaks.instance_count=2*SEGMENTS
+  streaks.instance_count=LANES*SEGMENTS
   var batch=MultiMeshInstance3D.new()
   batch.multimesh=streaks
   batch.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
   add_child(batch)
-  history.resize(3*SEGMENTS)
+  history.resize(LANES*SEGMENTS)
+  anchors.resize(LANES)
 
  func reset():
   active=false
@@ -1222,7 +1275,7 @@ void fragment(){
   if smoke_dt<=0.:
    smoke_dt=interval*lerpf(1.65,.75,rpm)
    var flow=f.wind*.46+aft*(3.+rpm*5.)+Vector3(random.randf_range(-.48,.48),.56,random.randf_range(-.32,.32))
-   emit_card(g.preset,outlet,flow,0,Vector3(.49,.51,.55),.26,1.34,.59,.075+.16*rpm)
+   emit_card(g.preset,outlet,flow,0,Vector3(.63,.60,.55),.38,2.1,.59,.22+.28*rpm)
   if spark_dt<=0. and (f.throttle>.89 or (not f.airborne and rpm>.72)) and rpm>.57:
    spark_dt=interval*random.randf_range(1.8,4.1)
    var kick=f.vel*.64+aft*random.randf_range(6.,11.)+Vector3.UP*random.randf_range(-1.2,1.2)
@@ -1243,8 +1296,10 @@ void fragment(){
   var drift=f.wind*.56+Vector3.UP*1.34+aft*4.6
   if damage_dt<=0.:
    damage_dt=interval*(.63 if critical else .86)
-   var flow=drift+f.vel*.49+g.plane.basis.x*random.randf_range(-.65,.65)
-   emit_card(g.preset,at,flow,0,Vector3(.104,.093,.087),.91 if f.jet else .58,3.4,1.04,.98 if critical else .72)
+   var prop=g.frame>=1 and g.frame<=4
+   var flow=drift+f.vel*(.27 if prop else .49)+g.plane.basis.x*random.randf_range(-.65,.65)
+   var duration=1.55 if prop else 1.04
+   emit_card(g.preset,at,flow,0,Vector3(.104,.093,.087),.91 if f.jet else .58,3.4,duration,.98 if critical else .72)
   if critical and flare_dt<=0.:
    flare_dt=random.randf_range(.16,.43)+interval*.5
    var kick=f.vel*.87+aft*6.+Vector3.UP*1.8
@@ -1289,40 +1344,45 @@ void fragment(){
   var count=8+2*g.preset
   if trail or turn:remaining=(count+1)*period
   else:remaining-=dt
-  anchors[0]=g.plane.to_global(jet_outlet) if trail else Vector3.INF
-  anchors[1]=g.plane.to_global(tip*MIRROR) if turn else Vector3.INF
-  anchors[2]=g.plane.to_global(tip) if turn else Vector3.INF
+  var twin=g.frame==7
+  anchors[0]=g.plane.to_global(left_mouth if twin else jet_outlet) if trail else Vector3.INF
+  anchors[1]=g.plane.to_global(right_mouth) if trail and twin else Vector3.INF
+  anchors[2]=g.plane.to_global(tip*MIRROR) if turn else Vector3.INF
+  anchors[3]=g.plane.to_global(tip) if turn else Vector3.INF
   trail_dt-=dt
   if trail_dt<=0.:
    trail_dt+=period
    head=(head+1)%SEGMENTS
-   var lifetime=period*minf(count,CAPACITY[g.preset]*.5)-.018
-   for lane in 3:
-    var pos=anchors[lane]
-    history[head*3+lane]=pos
-    if not pos.is_finite():continue
-    if lane==0:
-     emit_card(g.preset,pos,f.wind*.62,2,Vector3(.87,.93,1.),1.32,6.5,lifetime,.56+.19*boost)
-    else:
-     emit_card(g.preset,pos,f.wind*.41,2,Vector3(.78,.90,1.),.29,1.24,lifetime*.47,.64*vapor)
+   for lane in LANES:
+    history[head*LANES+lane]=anchors[lane]
+  # Age the whole ribbon continuously between history samples.
+  var fraction=clampf(1.-trail_dt/period,0.,1.)
   var used=0
-  for lane in 3:
+  for lane in LANES:
    var start=anchors[lane]
-   var steps=count if lane==0 else count/2
+   var engine=lane<2
+   var steps=count if engine else count/2
+   var width=(.66 if twin else .84) if engine else .32
+   var intensity=(.49+.15*boost) if engine else .57*vapor
+   var offset=Vector3.ZERO
    for j in steps:
-    var end=history[((head-j+SEGMENTS)%SEGMENTS)*3+lane]
+    var end=history[((head-j+SEGMENTS)%SEGMENTS)*LANES+lane]
     if start.is_finite() and end.is_finite():
      var delta=end-start
      var across=delta.cross(g.cam.position-start)
      if across.length_squared()>.00001:
-      var u=float(j)/steps
-      var width=lerpf(.81,4.9,u) if lane==0 else lerpf(.16,.85,u)
       var axis=across.normalized()
-      var basis=Basis(delta,axis*width,delta.cross(axis).normalized())
+      var age=(j+fraction)/steps
+      if offset==Vector3.ZERO:
+       offset=axis*width*(1.-smoothstep(0.,1.,maxf(0.,age-1./steps)))
+      if axis.dot(offset)<0.:axis=-axis
+      var tail=axis*width*(1.-smoothstep(0.,1.,age))
+      var basis=Basis(delta,offset,delta.cross(axis).normalized())
       streaks.set_instance_transform(used,Transform3D(basis,(start+end)*.5))
-      var intensity=.36+.19*boost if lane==0 else .55*vapor
-      streaks.set_instance_custom_data(used,Color((1.-u)*intensity,(1.-u-1./steps)*intensity,0.,1.))
+      streaks.set_instance_custom_data(used,Color(tail.x,tail.y,tail.z,intensity/width))
+      offset=tail
       used+=1
+    else:offset=Vector3.ZERO
     start=end
   streaks.visible_instance_count=used
 

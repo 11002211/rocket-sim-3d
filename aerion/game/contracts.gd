@@ -11,8 +11,14 @@ var vector=Vector3.ZERO
 var time_limit=0.
 var radius=0.
 var done=false
-func reward():
- return 440+kind*85+zone*39
+var flags=[]
+var spray_left=0.
+static func payout(task,region,repeated=false):
+ var base=260+task*55+region*28
+ return int(base*35/100) if repeated else base
+
+func reward(repeated=false):
+ return payout(kind,zone,repeated)
 func mat(c,light=false):
  var m=StandardMaterial3D.new()
  m.albedo_color=Color(c)
@@ -51,6 +57,9 @@ func begin(g):
   ring.inner_radius=radius-1.2
   ring.outer_radius=radius+1.2
   var obj=model(n,ring,Vector3.UP*2.,Vector3.ONE,'ffac32',true)
+  obj.material_override.emission_enabled=true
+  obj.material_override.emission=Color("ffac32")
+  obj.material_override.emission_energy_multiplier=.36
   if ACTIONS[kind]=='':
    n.position.y+=38 if kind==6 else 74+24*j
    obj.rotation.x=PI*.5
@@ -63,7 +72,11 @@ func begin(g):
    model(n,BoxMesh.new(),Vector3.UP*2,Vector3(17,3,17),'faf4d4')
    for k in 2:model(n,BoxMesh.new(),Vector3.UP*3.6,Vector3(4,.4,14) if k else Vector3(14,.4,4),'cf2717')
    model(n,CylinderMesh.new(),Vector3(10,15,0),Vector3(1.1,15,1.1),'eeeeec')
-   model(n,BoxMesh.new(),Vector3(14,27,0),Vector3(9,5,.45),'ff6b18')
+   var flag=Node3D.new()
+   n.add_child(flag)
+   flag.position=Vector3(10,27,0)
+   flags.append(flag)
+   model(flag,BoxMesh.new(),Vector3(4.5,0,0),Vector3(9,5,.45),'ff6b18')
 func distance_vector(g):
  return targets[index].position-g.f.pos
 func photo():
@@ -91,12 +104,12 @@ func advance(g):
  index+=1
  if index==targets.size():
   done=true
-  var key=zone*12+kind
-  if key not in g.completed:g.completed.append(key)
   g.finish("Sözleşme tamamlandı",true)
  else:g.toast("Hedef %d / %d"%[index,targets.size()])
 func tick(g,dt):
  if done:return
+ for flag in flags:
+  flag.rotation.y=.21*sin(g.f.t*3.8+flag.global_position.z*.04)+.08*sin(g.f.t*7.)
  if kind==5 and g.f.fuel<.65:
   g.finish("Yakıt sınırı aşıldı")
   return
@@ -109,12 +122,22 @@ func tick(g,dt):
   vector.y-=dt*9.81
   drop.position+=vector*dt
   drop.rotate_x(dt*1.8)
-  if drop.position.y<=ground(g,drop.position)+1.:
+  var surface=ground(g,drop.position)
+  if drop.position.y<=surface+1.:
    var d=drop.position-targets[index].position
-   drop.queue_free()
-   drop=null
+   g.sound.cue("touch",.6,.4)
    if Vector2(d.x,d.z).length()<radius:advance(g)
    else:g.toast("Hedefi kaçırdın • Dönüp tekrar dene")
+   # A final delivery resets the pool in finish(), so emit after scoring.
+   var fx=g.get("air_fx")
+   if is_instance_valid(fx) and fx.has_method("emit_card"):
+    var water=kind==2 or surface<=-11.9
+    var tint=Vector3(.92,.97,1.) if water else Vector3(.71,.6,.44)
+    var point=Vector3(drop.position.x,surface+1.,drop.position.z)
+    spray_left=.52
+    fx.emit_card(g.preset,point,Vector3.UP*3.,2 if water else 0,tint,2.2,5.,spray_left,.85)
+   drop.queue_free()
+   drop=null
 func status(g):
  var d=distance_vector(g)
  var angle=wrapf(atan2(-d.x,-d.z)-g.f.heading,-PI,PI)

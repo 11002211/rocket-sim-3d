@@ -34,6 +34,9 @@ var capacity=0.
 var frame=0
 var parts=[]
 var crash=''
+var damage_mode=""
+var skip_time=-1.
+var skip_pos=Vector3.ZERO
 var t=0.
 var agl=0.
 var wind=Vector3.ZERO
@@ -47,6 +50,9 @@ var yaw=0.
 var jet=false
 var _strut_velocity=0.
 func setup(index,mods):
+ damage_mode=""
+ skip_time=-1.
+ crash=""
  frame=index
  parts=mods.duplicate()
  jet=index>=5
@@ -85,7 +91,44 @@ func _thermal(clearance,safe):
  var fade=smoothstep(.5,10.,clearance)*(.14 if safe else 1.)
  return fade*(rise+low*(.25*wave+.21*ripple))
 
+func touchdown(ground):
+ var bank=absf(roll)
+ var hard=7.4+parts[6]*.55
+ var severe=11.5+parts[6]*.7
+ damage_mode="fireball"
+ if ground<=-11.9:
+  if skip_time<0. and speed>28. and bank<.35 and pitch>-.10 and touch_speed<5.5 and health>.18:
+   skip_time=t
+   skip_pos=Vector3(pos.x,-12.,pos.z)
+   damage_mode="skip"
+   vel.y=maxf(2.2,touch_speed*.48)
+   vel*=.86
+   health-=.18
+  else:crash="Suya çarptın"
+ elif bank>.68 or pitch<-.21 or touch_speed>=severe or health<=0.:
+  crash="Sert iniş" if touch_speed>=severe else "Gövde hasarı"
+ elif gear>=.88 and touch_speed>hard:
+  gear=0.
+  health-=.35
+  roll=.12*(1. if roll>=0. else -1.)
+  vel*=.78
+  crash="İniş takımı kırıldı"
+  damage_mode="gear"
+ elif gear<.88 and bank<.32 and pitch>-.16 and touch_speed<6.2:
+  crash="Göbek üstü iniş"
+  damage_mode="belly"
+ elif bank>=.38 and touch_speed<5.8:
+  crash="Kanat hasarı"
+  damage_mode="wing"
+ elif bank>=.38 or gear<.88:
+  crash="Gövde hasarı"
+ else:
+  damage_mode=""
+  health-=maxf(0.,touch_speed-2.6)*.067
+  if touch_speed>3.7:vel.y=touch_speed*(.24-.036*parts[6])
+
 func step(dt,stick,ground,gust,mode):
+ if damage_mode=="skip" and t-skip_time>.4:damage_mode=""
  if not is_finite(dt) or dt<=0.:return
  if not pos.is_finite() or not vel.is_finite() or not gust.is_finite() or not stick.is_finite() or not is_finite(ground):
   crash='Uçuş kesildi'
@@ -222,19 +265,18 @@ func step(dt,stick,ground,gust,mode):
    compression=minf(.24,compression+touch_speed*.008)
    _strut_velocity=minf(6.5,touch_speed*1.18)
 
-   if ground<=-11.9:crash='Suya çarptın'
-   elif abs(roll)>.38 or pitch<-.21 or gear<.88:crash='Gövde hasarı'
-   elif touch_speed>7.4+parts[6]*.55:crash='Sert iniş'
+   touchdown(ground)
    if crash:return
-   else:
-    health-=maxf(0.,touch_speed-2.6)*.067
-    if touch_speed>3.7:vel.y=touch_speed*(.24-.036*parts[6])
   pos.y=floor_y
   airborne=vel.y>.32
   if not airborne:vel.y=0.
- if not airborne and ground<=-11.95:crash="Suya çarptın"
+ if not airborne and ground<=-11.9:
+  crash="Suya çarptın"
+  damage_mode="fireball"
+ elif health<=0.:
+  crash="Yapısal hasar"
+  damage_mode="fireball"
  if not airborne:tire+=speed*dt/.36
- if health<=0.:crash='Yapısal hasar'
  distance+=vel.length()*dt
  peak=maxf(peak,pos.y)
  if not pos.is_finite() or not vel.is_finite():crash='Uçuş kesildi'

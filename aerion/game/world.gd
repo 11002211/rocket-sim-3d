@@ -14,7 +14,7 @@ func set_quality(value):
   node.visibility_range_end=forest_range()
 
 func forest_range():
- return [620.,920.,1400.,1750.,2200.][quality] if OS.has_feature("mobile") else [620.,920.,1400.,1950.,3000.][quality]
+ return [6000.,6400.,6800.,7200.,7500.][quality]
 
 var rng=RandomNumberGenerator.new()
 var dome
@@ -44,7 +44,57 @@ var ridge_mat=ShaderMaterial.new()
 const LAMPS={"ffbb44":2.15,"ff4825":3.4,"ffc354":2.8,"f8e3ad":1.75,
  "fff1cc":2.35,"26383c":.98,"234554":.73,"a3b1b6":1.05,"2b4248":.61}
 
+# Use the same diagonal as the tile index buffer, even where the outer cells span hundreds of metres.
+var grid_axis=PackedFloat32Array()
+var ground_grid=PackedVector3Array()
+const FARM=Vector2(4260.,3960.)
+const WORKS=Vector2(10200.,-6240.)
+const PORT=Vector2(-1020.,7380.)
+
 func height(x,z):
+ if absf(x)<60. and absf(z)<700.:return 0.
+ if ground_grid.is_empty() or absf(x)>grid_axis[-1] or absf(z)>grid_axis[-1]:
+  return elevation(x,z)
+ var n=grid_axis.size()
+ var i=clampi(grid_axis.bsearch(x)-1,0,n-2)
+ var j=clampi(grid_axis.bsearch(z)-1,0,n-2)
+ var u=inverse_lerp(grid_axis[i],grid_axis[i+1],x)
+ var v=inverse_lerp(grid_axis[j],grid_axis[j+1],z)
+ var k=j*n+i
+ var a=ground_grid[k].y
+ var d=ground_grid[k+n+1].y
+ if u>v:return a*(1.-u)+ground_grid[k+1].y*(u-v)+d*v
+ return a*(1.-v)+ground_grid[k+n].y*(v-u)+d*u
+
+func highway_x(z):
+ return 81.+smoothstep(1700.,4400.,absf(z))*(335.+230.*sin(z*.00084))
+
+func elevation(x,z):
+ var y=regional_height(x,z)
+ var apron=1.-smoothstep(0.,105.,maxf(absf(x+65.)-71.,absf(z)-364.))
+ y*=1.-apron
+ if maxf(absf(x),absf(z))<1510.:return y
+ # Grade the road corridor, then blend the town sites into their surrounding foothills.
+ var q=Vector2(x,z)
+ var along=smoothstep(1510.,2600.,absf(z))
+ var verge=1.-smoothstep(54.,480.,absf(x-highway_x(z)))
+ y=lerpf(y,19.+9.*sin(z*.00068),verge*along)
+ for site in [FARM,WORKS,PORT]:
+  var delta=(q-site).abs()
+  var level=82. if site==FARM else (146. if site==WORKS else 1.5)
+  var entry=highway_x(site.y)
+  var across=inverse_lerp(entry,site.x,x)
+  if across>0. and across<1.:
+   var road=lerpf(19.+9.*sin(site.y*.00068),level,smoothstep(.0,.91,across))
+   y=lerpf(y,road,1.-smoothstep(145.,690.,delta.y))
+  if site==PORT:
+   var quay=lerpf(-37.,level,smoothstep(-1450.,-1170.,x))
+   y=lerpf(y,quay,1.-smoothstep(400.,760.,maxf(delta.x*.58,delta.y)))
+  else:
+   y=lerpf(y,level,1.-smoothstep(590.,1150.,maxf(delta.x,delta.y)))
+ return y
+
+func regional_height(x,z):
  var hills=absf(noise.get_noise_2d(x,z))+.36*absf(noise.get_noise_2d(x*2.3,z*2.3))
  var coast=x+380*noise.get_noise_2d(z*.46,50)
  var dist=Vector2(x,maxf(absf(z)-900,0)).length()
@@ -101,7 +151,7 @@ func part(p,size,c,rot=Vector3.ZERO,shape=0):
  var tinted=shape in [2,4,5,6,7]
  var key=str(shape) if tinted else str(shape)+c
  if c=="544633" or shape in [2,4,5]:
-  key+=str(Vector2i(floor(p.x/750.),floor(p.z/750.)))
+  key+=str(Vector2i(floor(p.x/1380.),floor(p.z/1380.)))
  if not batches.has(key):
   var finish="fefefe" if shape==2 else ("ffffff" if tinted else c)
   batches[key]=[shape,finish,[],[]]
@@ -165,15 +215,15 @@ func flush(parent=self):
 func terrain():
  var st=SurfaceTool.new()
  st.begin(Mesh.PRIMITIVE_TRIANGLES)
- var coords=[]
+ var coords=PackedFloat32Array()
  for i in range(-140,141):
-  coords.append(sign(i)*(abs(i)*7.+pow(abs(i)/140.,3.)*6700))
+  coords.append(sign(i)*(abs(i)*7.+pow(abs(i)/140.,3.)*22000.))
  var l=coords.size()
  for j in l:
   for i in l:
    var x=coords[i]
    var z=coords[j]
-   st.add_vertex(Vector3(x,height(x,z),z))
+   st.add_vertex(Vector3(x,elevation(x,z),z))
    var k=j*l+i
    if i*j!=0:
     for idx in [k-l-1,k-l,k,k-l-1,k,k-1]:st.add_index(idx)
@@ -194,6 +244,8 @@ func terrain():
     grid[row*l+col]=src[order[offset+(1 if row==0 else 2)]]
     offset+=6
   data[attr]=grid
+ grid_axis=coords
+ ground_grid=data[Mesh.ARRAY_VERTEX]
  ground_surfaces.clear()
  var land=ground_material(false)
  var indices=PackedInt32Array()
@@ -217,7 +269,7 @@ func terrain():
    tile.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,arrays)
    ground_instance(tile,land)
  var ocean=PlaneMesh.new()
- ocean.size=Vector2.ONE*16000
+ ocean.size=Vector2.ONE*48000
  # One segment per four terrain intervals, plus a skirt at each edge.
  ocean.subdivide_width=71
  ocean.subdivide_depth=71
@@ -331,10 +383,21 @@ func collision(p):
  return ""
 func arch(p,u,z):
  return p+Vector3(u*12.,5.2+4.9*sqrt(maxf(0.,1.-u*u)),z)
-func hangar(x,z):
- var p=Vector3(x,0,z)
- var trim="a34326" if x>0 else "1b535b"
- obstacle(p+Vector3.UP*4.4,Vector3(13.2,5.65,11.5),"Hangara çarptın")
+func hangar(z,opened):
+ var bay=Node3D.new()
+ details.add_child(bay)
+ bay.position=Vector3(-91,0,z)
+ bay.rotation.y=PI*.5
+ var p=Vector3.ZERO
+ var trim="1b535b" if opened else "506878"
+ if opened:
+  for s in [-1,1]:
+   add_scenery(bay.position+Vector3(0,3,s*12),Vector3(10,3,.25))
+   add_scenery(bay.position+Vector3(10,2.6,s*9),Vector3(.25,2.6,3))
+  add_scenery(bay.position+Vector3(-10,3,0),Vector3(.3,3,12))
+  add_scenery(bay.position+Vector3(0,7.4,0),Vector3(11,2.35,12))
+  add_scenery(bay.position,Vector3(5,2.8,6.6))
+ else:obstacle(bay.position+Vector3.UP*4.4,Vector3(11.5,5.65,13.2),"Hangara çarptın")
  part(p,Vector3(28,.22,31),"87837a")
  part(p+Vector3(0,2.6,-10),Vector3(24,5.21,.28),"44483e")
  for j in 34:
@@ -388,15 +451,68 @@ func hangar(x,z):
    beam(k+Vector3(-.74,-.74,.81),k+Vector3(.74,.74,.81),.094,"d9ab79")
  for j in 6:
   var v=p+Vector3(-8+3.25*j,8.73,10.23)
-  if abs(v.x-x)<5.2:part(v,Vector3(2.91,.18,.23),trim)
- # scale cues and a two-tone trainer inside the open bay
- part(p+Vector3(0,1.65,1),Vector3(1.18,1.3,9.22),"bd4124",Vector3.ZERO,3)
- part(p+Vector3(0,2.28,.74),Vector3(1.,1.19,2.3),"294558",Vector3.ZERO,3)
- part(p+Vector3(0,1.63,1.71),Vector3(13,.23,1.94),"f3cb85",Vector3.ZERO,3)
- part(p+Vector3(0,2.2,-2.8),Vector3(.19,2.31,1.41),"b23827",Vector3.ZERO,3)
- for side in [-1,1]:
-  beam(p+Vector3(0,1.38,2),p+Vector3(side,.37,2),.11,"3e4548")
-  part(p+Vector3(side,.49,2),Vector3(.8,.29,.8),"191e24",Vector3(0,0,PI*.5),1)
+  if absf(v.x)<5.2:part(v,Vector3(2.91,.18,.23),trim)
+ if opened:
+  trainer(bay)
+  for k in [-6,0,6]:
+   part(Vector3(k,5.03,6),Vector3(3.7,.1,.31),"fff1cc")
+   part(Vector3(k,5.03,-5),Vector3(3.7,.1,.31),"fff1cc")
+ else:
+  for j in 8:
+   var x=-5.25+1.5*j
+   part(Vector3(x,2.6,10.31),Vector3(1.47,5.18,.23),"d8dcd9")
+   part(Vector3(x,3.78,10.45),Vector3(1.36,1.16,.08),"294558")
+   part(Vector3(x,.54,10.46),Vector3(1.46,.55,.09),"1b535b")
+  for y in [1.25,2.25,4.6]:part(Vector3(0,y,10.46),Vector3(12,.055,.04),"657478")
+ flush(bay)
+ signboard(Vector3(-80.1,8.64,z),"01   BAKIM" if opened else "02   HANGAR",.68)
+
+func signboard(p,title,size,yaw=PI*.5):
+ var label=Label3D.new()
+ label.text=title
+ label.font_size=64
+ label.pixel_size=size/64.
+ label.outline_size=5
+ label.position=p
+ label.rotation.y=yaw
+ label.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+ details.add_child(label)
+
+func trainer(bay):
+ # Octagonal cross sections taper from the tail to the propeller hub.
+ var body=SurfaceTool.new()
+ body.begin(Mesh.PRIMITIVE_TRIANGLES)
+ var previous=[]
+ for section in [Vector3(-4.7,1.85,.12),Vector3(-.8,1.61,.56),Vector3(2.6,1.53,.64),Vector3(4.1,1.55,.43),Vector3(4.55,1.55,.035)]:
+  var ring=[]
+  for i in 8:
+   var a=TAU*i/8.
+   ring.append(Vector3(cos(a)*section.z,section.y+sin(a)*section.z,section.x))
+  if not previous.is_empty():
+   for i in 8:
+    var j=(i+1)%8
+    for v in [previous[i],ring[i],ring[j],previous[i],ring[j],previous[j]]:body.add_vertex(v)
+  previous=ring
+ body.generate_normals()
+ var hull=MeshInstance3D.new()
+ hull.mesh=body.commit()
+ hull.material_override=material("bd4124")
+ bay.add_child(hull)
+ part(Vector3(0,2.23,.4),Vector3(1.03,.78,2.14),"294558")
+ part(Vector3(0,2.24,1.72),Vector3(1.02,1.02,.13),"205064",Vector3(-.64,0,0))
+ part(Vector3(0,2.67,.35),Vector3(1.12,.12,2.38),"ddd5be")
+ part(Vector3(0,2.44,-4.09),Vector3(.15,1.64,1.28),"b23827",Vector3(-.29,0,0))
+ part(Vector3(0,1.94,-3.85),Vector3(4.16,.12,.88),"ede2c8")
+ part(Vector3(0,1.55,4.32),Vector3(.14,2.57,.065),"313b39",Vector3(0,0,.58))
+ for s in [-1,1]:
+  part(Vector3(s*3.26,1.43,.91),Vector3(6.16,.19,1.73),"f3cb85",Vector3(0,s*.07,s*.04))
+  part(Vector3(s*6.27,1.56,.7),Vector3(.62,.2,1.66),"bd4124")
+  part(Vector3(s*.53,1.78,1.08),Vector3(.05,.13,3.74),"f4e9cd")
+  beam(Vector3(0,1.33,1.65),Vector3(s*1.13,.41,1.65),.12,"3e4548")
+  part(Vector3(s*1.13,.49,1.65),Vector3(.78,.24,.78),"191e24",Vector3(0,0,PI*.5),1)
+ beam(Vector3(0,1.7,-4.),Vector3(0,.3,-4.3),.09,"3e4548")
+ part(Vector3(0,.31,-4.3),Vector3(.4,.18,.4),"191e24",Vector3(0,0,PI*.5),1)
+
 func tower(p):
  obstacle(p+Vector3.UP*10,Vector3(4.9,10.5,4.9),"Kuleye çarptın")
  for k in 10:part(p+Vector3.UP*(k*1.44+.72),Vector3(6.5-k*.26,1.45,6.5-k*.26),"b45132" if k in [3,4,8] else "ede2c8",Vector3.ZERO,1)
@@ -432,67 +548,160 @@ func tower(p):
  bowl.rotation.x=-.34
  radar.add_child(bowl)
 
-func office(j):
- var p=Vector3(-38,0,82+j*19)
- var w=[12.,17.,14.,16.][j]
- var h=[3.3,5.8,4.2,3.55][j]
- var d=[8.,10.,11.,8.5][j]
- var rise=[1.8,0.,1.25,.72][j]
- add_scenery(p+Vector3.UP*(h+rise)*.5,Vector3(w*.5,(h+rise)*.5,d*.5))
- var wall=["d4c7a9","ede2c8","ada78e","bdb199"][j]
- part(p+Vector3.UP*h*.5,Vector3(w,h,d),wall)
- var roof=["8b442d","57666b","657478","1b535b"][j]
- if rise==0.:
-  part(p+Vector3.UP*h,Vector3(w+1.3,.38,d+1.2),roof)
-  part(p+Vector3(2,h+.66,1),Vector3(3.1,1.,2.),"9ea093")
- elif j==2:
-  part(p+Vector3.UP*(h+rise*.5),Vector3(w+1.4,.29,d+1.4),roof,Vector3(atan2(rise,d),0,0))
-  part(p+Vector3(0,h+rise*.46,-d*.5),Vector3(w,rise,.18),"ada78e")
- else:
-  part(p+Vector3.UP*h,Vector3(d,rise,w),wall,Vector3(0,PI*.5,0),6)
-  for s in [-1,1]:
-   part(p+Vector3(0,h+rise*.5,s*d*.25),Vector3(w+1.1,.3,Vector2(d*.5,rise).length()+.76),roof,Vector3(s*atan2(rise,d*.5),0,0))
+func terminal():
+ var p=Vector3(-94,0,35)
+ add_scenery(p+Vector3.UP*5,Vector3(12,5,34))
+ part(p+Vector3.UP*.28,Vector3(28,.56,73),"b7b8af")
+ part(p+Vector3(-3,4.9,0),Vector3(18,9.4,68),"e2ded1")
+ for i in 17:
+  var z=-32+i*4
+  var front=p+Vector3(11.8,0,z)
+  for level in 2:
+   var pane=front+Vector3(0,2.65+level*4.2,0)
+   part(pane,Vector3(.31,4.,3.89),"234554" if (i+level)%4 else "2b4248")
+   part(pane+Vector3(.17,1.64,0),Vector3(.04,.08,3.43),"f8e3ad")
+  part(front+Vector3(.28,4.8,1.99),Vector3(.55,9.3,.14),"657478")
+  if i%2==0:
+   beam(front+Vector3(1.,.35,0),front+Vector3(5.,10.8,0),.27,"ddd5be")
+   beam(front+Vector3(1.,.35,0),front+Vector3(.6,9.9,0),.25,"ddd5be")
+ part(p+Vector3(1,9.98,0),Vector3(35,.74,73),"384951",Vector3(0,0,.074))
+ part(p+Vector3(18.4,11.22,0),Vector3(.3,.88,73),"f2ece1")
+ part(p+Vector3(12.1,4.74,0),Vector3(.68,.28,68),"b7b8af")
+ part(p+Vector3(17,4.32,0),Vector3(10,.44,23),"57666b")
+ part(p+Vector3(22,4.3,0),Vector3(.17,1.31,23),"1b535b")
+ signboard(p+Vector3(22.14,4.33,0),"A E R I O N    /    TERMINAL",.86)
  for s in [-1,1]:
-  for level in (2 if j==1 else 1):
-   var y=1.94+level*2.55
-   for k in 4+j:
-    part(p+Vector3(w*((k+.5)/(4.+j)-.5),y,s*(d*.5+.03)),Vector3(w/(4.+j)*.68,1.32,.11),"234554")
-   for k in [-1,1]:
-    part(p+Vector3(s*(w*.5+.03),y,k*d*.31),Vector3(.11,1.31,d*.23),"2b4248")
- part(p+Vector3(w*.5,1.23,0),Vector3(.18,2.46,1.55),"344349")
- part(p+Vector3(w*.5+.65,2.64,0),Vector3(1.76,.16,3.25),roof)
+  part(p+Vector3(21.3,2.1,s*10),Vector3(.32,4.2,.32),"ede2c8")
+  part(p+Vector3(12.5,2,s*1.48),Vector3(.16,3.,2.8),"57727b")
+  part(p+Vector3(15,.29,s*17),Vector3(6,.58,24),"87837a")
+  for j in 3:
+   var seat=p+Vector3(16,1.1,s*(13+j*4.6))
+   part(seat,Vector3(.65,.13,3.6),"986b42")
+   part(seat+Vector3(-.3,.36,0),Vector3(.11,.68,3.6),"986b42")
+   for k in [-1,1]:part(seat+Vector3(0,-.28,k*1.28),Vector3(.45,.55,.13),"344256")
+ for j in 5:
+  var cart=Vector3(-67,.53,48+j*3.6)
+  part(cart,Vector3(1.68,.19,2.91),"d0ad55")
+  part(cart+Vector3.UP*.55,Vector3(1.43,.91,2.56),"48596a" if j%2 else "ad7345")
+  beam(cart,cart+Vector3.FORWARD*2.,.07,"344256")
+  for s in [-1,1]:
+   for t in [-1,1]:part(cart+Vector3(s*.74,-.27,t*.91),Vector3(.49,.14,.49),"252529",Vector3(0,0,PI*.5),1)
+
+func fire_engine():
+ part(Vector3(0,.95,0),Vector3(2.55,1.1,7.5),"b9211c")
+ part(Vector3(0,2.05,-2.41),Vector3(2.54,1.69,2.65),"df3226")
+ part(Vector3(0,2.22,-3.77),Vector3(2.31,.92,.08),"163559")
+ part(Vector3(0,1.86,1.35),Vector3(2.42,1.68,4.79),"ba271c")
+ part(Vector3(0,2.98,-2.61),Vector3(2.35,.21,.48),"ff4825")
+ part(Vector3(0,2.92,1.23),Vector3(1.27,.18,4.85),"bac2c0")
+ for s in [-1,1]:
+  part(Vector3(s*1.225,2.,1.32),Vector3(.085,1.1,4.18),"a6b0b4")
+  part(Vector3(s*1.29,1.31,0),Vector3(.08,.21,7.26),"fff1cc")
+  part(Vector3(s*.87,1.,-3.79),Vector3(.55,.29,.12),"f8e3ad")
+  for z in [-2.44,1.17,2.57]:
+   part(Vector3(s*1.21,.56,z),Vector3(1.13,.39,1.13),"252529",Vector3(0,0,PI*.5),1)
+
+func rescue_station():
+ var p=Vector3(-91,0,177)
+ part(p+Vector3.UP*4,Vector3(20,8,37),"b42c25")
+ add_scenery(p+Vector3.UP*4,Vector3(10,4,18.5))
+ for y in [1.,6.86,8.]:
+  part(p+Vector3.UP*y,Vector3(20.7,.52,37.6),"e7e1cf")
+ for i in 3:
+  var door=p+Vector3(10.5,0,(i-1)*11)
+  part(door+Vector3.UP*3,Vector3(.32,6,8.8),"b9c0bf")
+  for j in 6:part(door+Vector3(.18,1.+j*.84,0),Vector3(.08,.065,8.8),"4b5760")
+  for j in 4:part(door+Vector3(.21,3.9,j*2.-3.),Vector3(.09,.76,1.71),"233841")
+  part(door+Vector3(1.4,.03,0),Vector3(19,.05,9.),"87837a")
+  signboard(door+Vector3(.33,6.38,0),"R 0"+str(i+1),.52)
+ signboard(p+Vector3(10.1,7.46,0),"İTFAİYE    /    RESCUE",.64)
+ flush()
+ fire_engine()
+ var truck=assembly(details)
+ truck.position=Vector3(-71,.07,166)
+ truck.rotation.y=-PI*.5
+ add_scenery(truck.position+Vector3.UP*1.5,Vector3(3.85,1.5,1.32))
+
+func fuel_depot():
+ var center=Vector3(-91,0,-230)
+ for s in [-1,1]:
+  for i in 3:
+   var p=center+Vector3(12*s,0,(i-1)*22.)
+   add_scenery(p+Vector3.UP*6.2,Vector3(8.,6.2,8.))
+   part(p+Vector3.UP*6,Vector3(16,12,16),"e3e5e1" if i%2 else "aeb7bd",Vector3.ZERO,1)
+   for y in [1.,9.8,11.9]:
+    part(p+Vector3.UP*y,Vector3(16.21,.53,16.21),"b15636" if y==9.8 else "657478",Vector3.ZERO,1)
+   part(p+Vector3.UP*12.42,Vector3(3.24,.84,3.24),"57666b",Vector3.ZERO,1)
+   part(p+Vector3(-s*6,1.25,0),Vector3(.72,12,.72),"b15636",Vector3(0,0,PI*.5),1)
+   for j in 15:part(p+Vector3(8.04,j*.78+.41,0),Vector3(.25,.1,1.06),"56666c")
+  part(center+Vector3(s*.48,1.25,0),Vector3(.61,60,.61),"657478",Vector3(PI*.5,0,0),1)
+ for corner in 4:
+  var a=center+Vector3([-25,25,25,-25][corner],0,[-37,-37,37,37][corner])
+  var b=center+Vector3([25,25,-25,-25][corner],0,[-37,37,37,-37][corner])
+  for j in 16:part(a.lerp(b,j/16.)+Vector3.UP*1.12,Vector3(.13,2.24,.13),"657478")
+  for y in [.4,1.,1.6,2.15]:beam(a+Vector3.UP*y,b+Vector3.UP*y,.055,"595b52")
+ part(center+Vector3(25.1,1.4,0),Vector3(.16,1.12,6),"b45132")
+ signboard(center+Vector3(25.23,1.37,0),"JET A-1",.68)
+
+func weather_station():
+ var p=Vector3(-91,0,271)
+ add_scenery(p+Vector3.UP*6,Vector3(11,6,8))
+ part(p+Vector3.UP*2.65,Vector3(21,5.3,15),"e1e3da")
+ part(p+Vector3.UP*5.56,Vector3(22,.58,16),"506878")
+ for i in 6:part(p+Vector3(10.56,3.,i*2.27-5.6),Vector3(.13,2,1.85),"234554")
+ part(p+Vector3.UP*7,Vector3(9,3,9),"657478",Vector3.ZERO,1)
+ part(p+Vector3.UP*11,Vector3.ONE*10.4,"ededed",Vector3.ZERO,3)
+ part(p+Vector3.UP*16.46,Vector3.ONE*.65,"ff4825")
+ var mast=p+Vector3(0,0,18)
+ part(mast+Vector3.UP*10,Vector3(.44,20,.44),"ddd5be",Vector3.ZERO,1)
+ for i in 4:
+  var arm=mast+Vector3.UP*(12+i*2)
+  part(arm,Vector3(4,.12,.12),"b45132")
+  part(arm+Vector3(1.94,.31,0),Vector3(.42,.62,.42),"eee2ce",Vector3.ZERO,1)
+  part(arm+Vector3(-1.94,0,0),Vector3(.58,.56,.56),"ffbb44")
 
 func services():
- for z in [-126,144,310]:
-  hangar(-47 if z!=144 else 47,z)
- tower(Vector3(38,0,39))
+ hangar(-52,true)
+ hangar(-112,false)
+ terminal()
+ tower(Vector3(-91,0,108))
+ rescue_station()
+ fuel_depot()
+ weather_station()
  for s in [-1,1]:
   for j in 18:
-   var z=j*68-582
-   var p=Vector3(s*17,0,z)
+   var p=Vector3(s*17,0,j*68-582)
    part(p+Vector3.UP*.22,Vector3(.19,.44,.19),"344349",Vector3.ZERO,1)
    part(p+Vector3.UP*.49,Vector3(.32,.21,.32),"ffbb44",Vector3.ZERO,3)
-  for j in 8:
-   var p=Vector3(s*52,0,76+j*3.5)
-   add_scenery(p+Vector3.UP*1.83,Vector3(4,1.92,1.62))
-   part(p+Vector3.UP*.6,Vector3(7.7,.36,1.38),"54504c")
-   part(p+Vector3.UP*2.15,Vector3(3.08,7.26,3.08),"c6c3ad",Vector3(0,0,PI*.5),1)
-   for k in [-1,1]:part(p+Vector3(2*k,2.15,0),Vector3(3.16,.25,3.16),"b15636",Vector3(0,0,PI*.5),1)
-  for j in 12:
-   var p=Vector3(s*54,0,-258+j*6.4)
-   part(p+Vector3.UP*.51,Vector3(1.29,1.05,6.21),"e0d5b8")
-   for k in 5:part(p+Vector3(0,1.6+k*.75,0),Vector3(.92,.748,6.36),"9e4935" if (k+j)%2 else "f3dbae",Vector3.ZERO)
- for j in 4:office(j)
- for s in [-1,1]:
-  for j in 6:
-   var p=Vector3(s*26,0,-45-j*6.66)
-   part(p+Vector3.UP*.75,Vector3(2.05,1.24,4.29),"d0ad55" if j%2 else "486358")
-   part(p+Vector3(0,1.67,.29),Vector3(1.94,.84,2.2),"2c434d")
-   part(p+Vector3(0,2.13,.29),Vector3(2.12,.13,2.38),"ddd5be")
-   for a in [-1,1]:
-    part(p+Vector3(.58*a,.87,-2.15),Vector3(.39,.24,.1),"f8e3ad")
-    part(p+Vector3(a,1.71,.59),Vector3(.06,.75,.085),"eee1c0")
-    for b in [-1,1]:part(p+Vector3(a*1.01,.44,b*1.24),Vector3(.75,.28,.75),"1a2023",Vector3(0,0,1.571),1)
+ for j in 12:
+  var z=78.+j*3.28
+  var p=Vector3(-55,0,z)
+  part(p+Vector3(0,.035,1.59),Vector3(6.55,.05,.11),"eee9cf")
+  if j in [3,8,9]:continue
+  part(p+Vector3.UP*.75,Vector3(4.49,1.03,2.07),["d0ad55","486358","944432","e0e1dc"][j%4])
+  part(p+Vector3(.24,1.52,0),Vector3(2.47,.78,1.94),"2c434d")
+  part(p+Vector3(.24,1.94,0),Vector3(2.66,.14,1.99),"ddd5be")
+  for s in [-1,1]:
+   for t in [-1,1]:part(p+Vector3(s*1.36,.44,t*1.01),Vector3(.85,.85,.29),"1a2023",Vector3(PI*.5,0,0),1)
+ for j in 16:
+  var base=Vector3(-43,0,-306+j*40)
+  add_scenery(base+Vector3.UP*5,Vector3(.19,5,.19))
+  part(base+Vector3.UP*5,Vector3(.19,10,.19),"344349",Vector3.ZERO,1)
+  part(base+Vector3(.94,10,0),Vector3(2.45,.23,.82),"343c41")
+  part(base+Vector3(1.4,9.84,0),Vector3(1.36,.13,.71),"fff1cc")
+ for j in 5:
+  var pole=Vector3(-64,0,16.+j*7.)
+  part(pole+Vector3.UP*4,Vector3(.115,8,.115),"ded3b5",Vector3.ZERO,1)
+  part(pole+Vector3(0,6.9,1.31),Vector3(.09,1.81,2.66),"e6461c" if j%2 else "1b535b")
+ for z in [-268,15,268]:
+  var p=Vector3(-24,.65,z)
+  part(p,Vector3(.22,1.21,4.6),"344349")
+  signboard(p+Vector3(.13,0,0),"A   →   18 / 36",.46)
+  for s in [-1,1]:part(p+Vector3(0,.02,s*2),Vector3(.38,1.18,.29),"ffc354")
+ for z in [-112,-52,35,166,177,188]:
+  part(Vector3(-58,.035,z),Vector3(38,.04,.16),"e6b84c")
+  for s in [-1,1]:part(Vector3(-60,.035,z+s*5.5),Vector3(21,.04,.13),"eee9cf")
+
 func village(x,z):
  var kind=rng.randi_range(0,3)
  var w=[9.,12.,8.,14.][kind]
@@ -588,7 +797,6 @@ func airport():
  scenery.clear()
  add_child(details)
  services()
- for x in [-43,43]:hangar(x,-28)
  for j in range(-6,7):
   for s in [-1,1]:
    part(Vector3(s*14,.03,j*100),Vector3(.28,.06,50),'eee9cf')
@@ -601,20 +809,6 @@ func airport():
    var reach=4 if j==4 else 1
    for k in range(-reach,reach+1):
     part(Vector3(k*2.4,.135,s*(668+j*23)),Vector3(.62,.23,.52),"fff1cc")
-  for z in [-293,-170,-93,16,173,256]:
-   var base=Vector3(s*59,0,z)
-   add_scenery(base+Vector3.UP*4.5,Vector3(.18,4.5,.18))
-   part(base+Vector3.UP*4.5,Vector3(.18,9.,.18),"344349",Vector3.ZERO,1)
-   part(base+Vector3(-s*.79,9.,0),Vector3(1.83,.23,.82),"343c41")
-   part(base+Vector3(-s*1.16,8.84,0),Vector3(.92,.13,.71),"fff1cc")
- for j in 12:
-  part(Vector3(-26+(j%4)*1.2,.64,-16+floor(j/4.)*1.2),Vector3(.9,1.28,.9),'95392b',Vector3.ZERO,1)
- for j in 8:
-  part(Vector3(23+j*3,.47,-18),Vector3(2.88,.94,.88),'b89b63')
- for j in 41:
-  var p=Vector3(-29,0,34-j*3)
-  part(p+Vector3.UP*.79,Vector3(.12,1.57,.12),'6f5334')
-  for h in [.61,1.24]:part(p+Vector3(0,h,0),Vector3(.09,.12,3),'ae8752')
  part(Vector3(21,4,-7),Vector3(.1,8,.1),'ded3b5',Vector3.ZERO,1)
  flush()
  add_child(sock)
@@ -662,8 +856,15 @@ func nature_mesh(rock):
  return st.commit()
 
 func grove_member(x,z):
- if absf(x)<68 or absf(x-81)<7:return
- if x>278 and x<789 and z> -1337 and z< -844:return
+ if absf(x)<68. and absf(z)<1070.:return
+ if x<0. and x> -145. and absf(z)<401.:return
+ if absf(x-highway_x(z))<10.:return
+ if x>275 and x<800 and z> -1340 and z< -840:return
+ if absf(x+34.)<10. and z< -320. and z> -1140.:return
+ if absf(z+1130.)<10. and x> -43. and x<91.:return
+ for site in [FARM,WORKS,PORT]:
+  if absf(site.x-x)<470. and absf(site.y-z)<410.:return
+  if absf(site.y-z)<10. and x>minf(site.x,highway_x(site.y))-10. and x<maxf(site.x,highway_x(site.y))+10.:return
  var y=height(x,z)
  if y< -11.6:return
  var slope=maxf(absf(height(x+5,z)-y),absf(height(x,z+5)-y))
@@ -671,8 +872,8 @@ func grove_member(x,z):
  var spin=rng.randf_range(0,TAU)
  var arid=region in [5,7]
  var shore=y< -6.
- var outcrop=slope>1.8 or shore or y>395.
- var chance=lerpf(.12 if arid else .012,.79,smoothstep(.45,1.8,slope))
+ var outcrop=slope>2.6 or shore or y>860.+180.*noise.get_noise_2d(x*.6,z*.6)
+ var chance=lerpf(.36 if arid else .016,.71,smoothstep(.67,2.6,slope))
  if outcrop or rng.randf()<chance:
   if absf(x)<120.:return
   var tint=["706c5f","828892","827c6e","958369","736e66","b87c46","616659","89939e"][region]
@@ -698,34 +899,116 @@ func grove_member(x,z):
   part(p+Vector3.UP*h*.54,Vector3.ONE*h,["243e32","385137","263d34","4a5a37"][shade],Vector3(0,spin,0),2)
   add_scenery(p+Vector3.UP*h*.51,Vector3(1.65,h*.52,1.65))
 
+func warehouse(p,w,d,trim):
+ var h=11.
+ var size=Vector3(w,h,d)
+ part(p+Vector3.UP*5.,size+Vector3.UP,"ccc5b6")
+ add_scenery(p+Vector3.UP*5.,size*.5)
+ for side in [-1,1]:
+  part(p+Vector3(side*w*.25,h+1.,0),Vector3(w*.52,.65,d+2.),trim,Vector3(0,0,-side*atan2(5.,w)))
+  for i in 6:
+   var v=p+Vector3(w*side*.505,7.9,d*((i+.5)/6.-.5))
+   part(v,Vector3(.38,2.,d*.146),"234554")
+  for i in [-1,0,1]:
+   var door=p+Vector3(w*.27*i,3.2,side*(d*.5+.19))
+   part(door,Vector3(w*.21,6.4,.4),"57666b")
+   part(door+Vector3.UP*3.8,Vector3(w*.24,.5,2.2),trim)
+   part(door+Vector3.UP*3.46,Vector3(3.,.21,2.),"f8e3ad")
+
+func districts():
+ # Country lanes, grain elevators and farmhouses.
+ for i in 28:
+  var x=FARM.x+(i%7-3)*43
+  var z=FARM.y+[-118.,-69.,64.,111.][i/7]
+  village(x,z)
+ for i in 6:
+  var x=FARM.x+214.+(i%3)*25.
+  var z=FARM.y-100.+floori(i/3.)*29.
+  var p=Vector3(x,height(x,z),z)
+  part(p+Vector3.UP*15.,Vector3(19,32,19),"b5babc",Vector3.ZERO,1)
+  part(p+Vector3.UP*31.,Vector3(20,8,20),"657478",Vector3.ZERO,3)
+  part(p+Vector3.UP*25.,Vector3(19.5,2.,19.5),"b45132",Vector3.ZERO,1)
+  add_scenery(p+Vector3.UP*16.,Vector3(10,17,10))
+ for i in 3:
+  var x=FARM.x-250.+i*63.
+  warehouse(Vector3(x,height(x,FARM.y+215),FARM.y+215),43.,73.,"95432c")
+ # A logistics park with paired loading yards and stacks of containers.
+ for i in 16:
+  var x=WORKS.x-306.+(i%8)*87.
+  var z=WORKS.y+(-117. if i<8 else 117.)
+  warehouse(Vector3(x,height(x,z),z),68.,139.,["37617a","847165","8d4033"][i%3])
+  for k in 6:
+   var at=Vector3(x-22.+k*8.,height(x,z)+2.,WORKS.y+(-29. if i<8 else 29.))
+   part(at,Vector3(6.4,4.4,19.),["c25a29","506878","ccc5b6"][(k+i)%3])
+ for i in 3:
+  var x=WORKS.x-180.+i*57.
+  var z=WORKS.y+278.
+  var p=Vector3(x,height(x,z),z)
+  for j in 8:part(p+Vector3.UP*(6+j*12),Vector3(13.-j*.63,12.2,13.-j*.63),"b45132" if j%2 else "e1dcca",Vector3.ZERO,1)
+  part(p+Vector3.UP*97,Vector3.ONE*2.2,"ff4825")
+  add_scenery(p+Vector3.UP*48,Vector3(7,48,7))
+ # Port sheds and cantilever cranes sit above the quay. The apron extends into deep water.
+ for s in [-1,1]:
+  for j in 3:
+   var z=PORT.y+s*(74.+j*92.)
+   warehouse(Vector3(PORT.x,height(PORT.x,z),z),101.,56.,"37617a")
+   var quay=Vector3(PORT.x-241.,1.,z)
+   part(quay,Vector3(382.,3.,39.),"87837a")
+   for k in 12:
+    var x=quay.x-177.+k*32.
+    for t in [-1,1]:pier_column(x,z+t*15.,1.,3.4,"43484b")
+   var crane=quay-Vector3.RIGHT*124.
+   for t in [-1,1]:pier_column(crane.x,z+t*12.,53.,4.1,"d0ad55")
+   part(crane+Vector3(-9,53,0),Vector3(162,6,28),"d0ad55")
+   beam(crane+Vector3(0,81,0),crane+Vector3(-79,54,0),1.6,"343c41")
+   beam(crane+Vector3(0,81,0),crane+Vector3(54,54,0),1.6,"343c41")
+   part(crane+Vector3.UP*65.,Vector3(4,31,4),"d0ad55")
+   part(crane+Vector3(39,61,0),Vector3(14,10,17),"205064")
+   for k in 8:village(PORT.x+87+k*39,z+rng.randf_range(-18.,18.))
+
 func forest():
  var groups=[177,123,132,64,97,56,127,61][region]
- for j in groups:
-  var near_field=j<groups*.21
-  var x=rng.randf_range(89,245)*(-1 if j%2 else 1) if near_field else rng.randf_range(-1560,2140)
-  var z=rng.randf_range(-660,520) if near_field else rng.randf_range(-2650,2250)
-  var radius=44. if near_field else rng.randf_range(38.,151.)
-  for k in (7 if region in [3,5,7] else 11):
-   var a=rng.randf_range(0.,TAU)
-   var dist=radius*rng.randf()
-   grove_member(x+cos(a)*dist,z+sin(a)*dist)
- # Focus smaller outcrops on the actual shoreline.
- for j in 24:
-  var z=rng.randf_range(-2130,2050)
+ # Layer dense local stands with belts following distant valleys and exposed ridges.
+ for j in groups*9:
+  var near_field=j<groups*.43
+  var local=j<groups*2
+  var x=rng.randf_range(102,380)*(-1 if j%2 else 1) if near_field else rng.randf_range(-1300,3050)
+  var z=rng.randf_range(-840,840) if near_field else rng.randf_range(-3200,3200)
+  if not local:
+   x=rng.randf_range(-1080.,18800.)
+   z=rng.randf_range(-18300.,18300.)
+   # First half of the outlying groups follows travel corridors.
+   if j<groups*5:
+    x=highway_x(z)+rng.randf_range(-920.,2870.)
+   if height(x,z)<-15.:continue
+  var radius=rng.randf_range(35.,79.) if near_field else rng.randf_range(86.,185. if local else 395.)
+  var axis=Vector2.from_angle(PI*noise.get_noise_2d(x*.34,z*.34))
+  var across=axis.orthogonal()
+  var members=28 if region in [3,5,7] else 44
+  for k in members:
+   var t=rng.randf_range(-1.,1.)
+   var bend=.21*sin(4.*t+j)+rng.randfn(0.,.24)*(1.-.52*absf(t))
+   var offset=(axis*t+across*bend)*radius
+   grove_member(x+offset.x,z+offset.y)
+ # Follow coves rather than scattering rocks uniformly along the map edge.
+ for j in 220:
+  var z=rng.randf_range(-18200,18200)
   var x=-120.
-  while x> -1900. and height(x,z)>-8.:x-=32.
-  if height(x,z)<-11.9:x+=16.
-  if height(x,z)>-5.:continue
-  for k in 5:grove_member(x+rng.randf_range(-13,13),z+rng.randf_range(-18,18))
+  while x> -1960. and height(x,z)>-8.:x-=48.
+  for k in 6:
+   x+=24./pow(2.,k)*(1. if height(x,z)<-8. else -1.)
+  for k in 18:grove_member(x+rng.randf_range(-33.,33.),z+rng.randf_range(-83.,83.))
  for j in 128:
   var x=310+40*(j%12)
   var z=-1300+42*floor(j/12.)
   if height(x,z)<-9.:continue
   if region==4:city_block(x,z)
   else:village(x+rng.randf_range(-8,8),z+rng.randf_range(-9,9))
+ districts()
  for i in 1580:
   var x=rng.randf_range(15.6,29.)*(1 if i%2 else -1)
   var z=rng.randf_range(-72,53) if i<1130 else rng.randf_range(-460,460)
+  if x<0 and absf(z)<338. and (x< -22. or absf(z)<10. or absf(absf(z)-285.)<10.):continue
   part(Vector3(x,.11,z),Vector3(.034,rng.randf_range(.16,.39),.034),"777238",Vector3(.3,i,.46))
  flush()
 func _ready():
@@ -748,7 +1031,7 @@ func _ready():
  add_child(we)
  add_child(solar)
  solar.shadow_enabled=true
- solar.directional_shadow_max_distance=93
+ solar.directional_shadow_max_distance=320
  solar.shadow_bias=.038
  solar.shadow_normal_bias=.83
  solar.directional_shadow_blend_splits=true
@@ -764,8 +1047,8 @@ func _ready():
  env.tonemap_mode=Environment.TONE_MAPPER_FILMIC
  dome=MeshInstance3D.new()
  dome.mesh=SphereMesh.new()
- dome.mesh.radius=12200
- dome.mesh.height=24400
+ dome.mesh.radius=36000
+ dome.mesh.height=72000
  dome.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
  sky_mat.shader=preload('res://sky.gdshader')
  sky_mat.set_shader_parameter('grain',grain)
@@ -816,7 +1099,7 @@ func weather(day,rain):
  env.tonemap_exposure=.89-.085*day+.04*rain
  env.ambient_light_sky_contribution=.56+.14*day
  env.ambient_light_energy=.245+.085*day+.035*rain
- env.fog_density=lerpf(.000215,.00088,smoothstep(0.,1.,rain))
+ env.fog_density=lerpf(.000054,.00037,smoothstep(0.,1.,rain))
  env.fog_sun_scatter=(.12+.15*(1.-day))*(1.-.8*rain)
  # ProceduralSkyMaterial reads the same DirectionalLight3D as the dome.
  var horizon=Color(.96,.68,.46).lerp(Color(.84,.89,.91),day)
@@ -918,28 +1201,32 @@ func skyline():
  profile.fractal_type=FastNoiseLite.FRACTAL_NONE
  profile.frequency=1.
  const SEGMENTS=192
- const ROWS=5
+ const ROWS=8
  var spread=[2.35,3.,1.75,2.1,2.55,1.85,2.45,2.8][region]
  for j in SEGMENTS:
   var angle=TAU*j/SEGMENTS
   var q=Vector2(cos(angle),sin(angle))
   var dir=Vector3(q.x,0,q.y)
-  var edge=dir*(7680./maxf(absf(q.x),absf(q.y)))
+  var edge=dir*(22800./maxf(absf(q.x),absf(q.y)))
   var h=height(edge.x,edge.z)
   var t=q*spread
   var valley=profile.get_noise_2d(t.x,t.y)
   var ridge1=profile.get_noise_2d(t.x*2.1,t.y*2.1)
   var ridge2=profile.get_noise_2d(t.x*4.1,t.y*4.1)
   var folds=.7*(1.-sqrt(ridge1*ridge1+.025))+.3*(1.-sqrt(ridge2*ridge2+.04))
-  var crest=relief*(.19+smoothstep(-.68,.58,valley)*(.47+.65*folds))
-  var rim=dir*(11520.+240.*ridge1)
-  var foot=maxf(-18.,h*.78-35.)
-  var shoulder=lerpf(foot,crest,.58+.15*ridge2)
-  for point in [edge-dir*280.-Vector3.UP*420.,
-                edge+dir*55.+Vector3.UP*foot,
-                edge.lerp(rim,.52+.09*ridge1)+Vector3.UP*shoulder,
+  var crest=relief*(.92+smoothstep(-.68,.58,valley)*(1.36+1.76*folds))
+  var rim=dir*(33000.+410.*ridge1)
+  var foot=maxf(-18.,h*.86-22.)
+  var front=relief*(.63+.71*folds+.46*ridge2)
+  var saddle=lerpf(front,crest,.17)*.63
+  for point in [edge-dir*340.-Vector3.UP*510.,
+                edge+dir*30.+Vector3.UP*foot,
+                edge.lerp(rim,.15)+Vector3.UP*lerpf(foot,front,.59),
+                edge.lerp(rim,.34+.04*ridge2)+Vector3.UP*front,
+                edge.lerp(rim,.49)+Vector3.UP*saddle,
+                edge.lerp(rim,.77+.06*ridge1)+Vector3.UP*lerpf(saddle,crest,.69),
                 rim+Vector3.UP*crest,
-                dir*12100.+Vector3.UP*(crest*.38)]:
+                dir*35400.+Vector3.UP*(crest*.38)]:
    st.add_vertex(point)
  for j in SEGMENTS:
   for k in ROWS-1:
@@ -954,43 +1241,136 @@ func skyline():
  details.add_child(ridge)
 
 func wind_farm():
- for j in 3:
-  var foot=Vector3(0,-INF,0)
-  for a in 7:
-   for b in 7:
-    var x=960+a*83+j*207
-    var z=-1710+j*1080+b*97
-    var y=height(x,z)
-    if y>foot.y:foot=Vector3(x,y,z)
-  if foot.y<4:continue
-  var hub=foot+Vector3.UP*24.
-  part(foot+Vector3.UP*11.,Vector3(1.44,26.,1.44),"e7e1cf",Vector3.ZERO,1)
-  part(hub,Vector3(1.7,1.62,4.),"e7e1cf")
-  add_scenery(foot+Vector3.UP*12.,Vector3(.88,12.,.88))
-  var rotor=Node3D.new()
-  details.add_child(rotor)
-  rotor.position=hub+Vector3.BACK*2.24
-  rotor.rotation.z=j*1.4
-  rotors.append(rotor)
+ for farm in [Vector2(1000,-1700),Vector2(3100,2500),Vector2(7400,-4200),Vector2(1610,10600),Vector2(14800,6140)]:
+  for j in 10:
+   var foot=Vector3(0,-INF,0)
+   for a in 4:
+    for b in 4:
+     var x=farm.x+(j%5)*190+a*34
+     var z=farm.y+floori(j/5.)*270+b*35+sin(j*1.2)*58
+     var y=height(x,z)
+     if y>foot.y:foot=Vector3(x,y,z)
+   if foot.y<4:continue
+   turbine(foot,j)
  flush()
  for rotor in rotors:
   for j in 3:
    var angle=TAU*j/3.
    var d=Vector3(-sin(angle),cos(angle),0)
-   part(d*5.9,Vector3(1.14,11.8,.34),"e7e1cf",Vector3(0,0,angle))
-   part(d*12.45,Vector3(.94,1.34,.3),"b45132",Vector3(0,0,angle))
-  part(Vector3.ZERO,Vector3(2.38,2.38,1.82),"e7e1cf",Vector3.ZERO,3)
+   part(d*11.,Vector3(1.54,22.,.48),"e7e1cf",Vector3(0,0,angle))
+   part(d*22.45,Vector3(1.31,2.1,.4),"b45132",Vector3(0,0,angle))
+  part(Vector3.ZERO,Vector3(3.41,3.41,2.9),"e7e1cf",Vector3.ZERO,3)
   flush(rotor)
 
+func turbine(foot,j):
+ var hub=foot+Vector3.UP*53.
+ part(foot+Vector3.UP*25.,Vector3(2.74,56.,2.74),"e7e1cf",Vector3.ZERO,1)
+ part(hub,Vector3(3.15,3.12,7.38),"e7e1cf")
+ part(hub+Vector3(0,1.96,-2.),Vector3.ONE*.64,"ff4825")
+ add_scenery(foot+Vector3.UP*26.,Vector3(1.5,27.,1.5))
+ var rotor=Node3D.new()
+ details.add_child(rotor)
+ rotor.position=hub+Vector3.BACK*4.1
+ rotor.rotation.z=j*1.4
+ rotors.append(rotor)
+
+func route_point(route,t):
+ # Routes 1–3 branch off the north/south highway at the centre of each district.
+ if route==0:
+  var z=lerpf(-17500.,17500.,t)
+  return Vector2(highway_x(z),z)
+ if route==4:return Vector2(-34.,lerpf(-1130.,-314.,t))
+ if route==5:return Vector2(lerpf(-34.,81.,t),-1130.)
+ var site=[FARM,WORKS,PORT][route-1]
+ var endpoint=site.x+(385. if route!=3 else -80.)
+ return Vector2(lerpf(highway_x(site.y),endpoint,t),site.y)
+
+func road_lamp(p,axis):
+ part(p+Vector3.UP*5,Vector3(.24,10,.24),"526268",Vector3.ZERO,1)
+ beam(p+Vector3.UP*9.5,p+Vector3.UP*10.3+axis*2.,.17,"657478")
+ part(p+Vector3.UP*10.2+axis*2.,Vector3(.9,.26,.9),"fff1cc")
+ add_scenery(p+Vector3.UP*5.,Vector3(.16,5.,.16))
+
+func roads():
+ var asphalt=ShaderMaterial.new()
+ asphalt.shader=Shader.new()
+ asphalt.shader.code="""
+shader_type spatial;
+render_mode cull_disabled;
+void fragment(){
+ float width=max(.018,fwidth(UV.x));
+ float side=1.-smoothstep(.08,.08+width,abs(abs(UV.x)-4.12));
+ float dash=1.-smoothstep(1.9,2.1,abs(mod(UV.y,10.)-5.));
+ float middle=1.-smoothstep(.085,.085+width,abs(UV.x));
+ float paint=max(side,dash*middle)*(1.-smoothstep(.25,1.,width));
+ ALBEDO=mix(vec3(.123,.122,.116),vec3(.81,.77,.65),paint);
+ ROUGHNESS=.83;
+}
+"""
+ for route in 6:
+  var st=SurfaceTool.new()
+  st.begin(Mesh.PRIMITIVE_TRIANGLES)
+  var length_m=route_point(route,1.).distance_to(route_point(route,0.))
+  var steps=ceili(length_m/12.)
+  for i in steps+1:
+   var t=float(i)/steps
+   var q=route_point(route,t)
+   var ahead=(route_point(route,t+.0002)-q).normalized()
+   var side=Vector2(ahead.y,-ahead.x)
+   for k in 3:
+    var point=q+side*((k-1)*4.62)
+    st.set_uv(Vector2((k-1)*4.62,t*length_m))
+    st.set_normal(Vector3.UP)
+    st.add_vertex(Vector3(point.x,height(point.x,point.y)+.15+route*.012,point.y))
+    if i>0 and k>0:
+     var b=i*3+k
+     for index in [b-4,b-3,b,b-4,b,b-1]:st.add_index(index)
+   if i%12==0 and route<5 and (route!=4 or absf(q.y)<890.):
+    var edge=q+side*6.4
+    road_lamp(Vector3(edge.x,height(edge.x,edge.y),edge.y),Vector3(-side.x,0,-side.y))
+  var road=MeshInstance3D.new()
+  road.mesh=st.commit()
+  road.material_override=asphalt
+  details.add_child(road)
+ for i in 3:
+  var site=[FARM,WORKS,PORT][i]
+  var x=highway_x(site.y)
+  var sign_x=1. if site.x>x else -1.
+  var p=Vector3(x,height(x,site.y),site.y)
+  for s in [-1,1]:
+   var marker=p+Vector3(-sign_x*8,0,12*s)
+   part(marker+Vector3.UP*3,Vector3(.34,6,.34),"657478")
+   part(marker+Vector3.UP*5.4,Vector3(7.8,2.5,.21),"1b535b")
+   var title=["OVALAR","SANAYİ","LİMAN"][i]
+   signboard(marker+Vector3(0,5.4,.13*s),title,.83,0. if s>0 else PI)
+   for j in 5:
+    part(p+Vector3((j-2)*1.56,.26,s*7.6),Vector3(.85,.055,3.2),"eee9cf")
+
 func waterways():
- for i in 6:
-  part(Vector3.ZERO,Vector3(18,6,75),"1e313f")
-  part(Vector3(0,6,21),Vector3(16,11,16),"e7e1cf")
-  for j in 6:part(Vector3(0,5,-31+j*7),Vector3(15,6,6),'c25a29' if (j+i)%2 else '506878')
+ for i in 54:
+  var small=i>=36
+  if small:
+   part(Vector3.ZERO,Vector3(5.1,2.7,16.),"f7f2e2")
+   part(Vector3(0,1.2,0),Vector3(5.24,.61,16.25),"d65525")
+   part(Vector3(0,2.5,1.),Vector3(4.3,2.61,6.),"1b535b")
+   part(Vector3(0,4.,1.),Vector3(4.62,.39,6.34),"f7f2e2")
+   part(Vector3(0,5.,1.),Vector3(.28,5,.28),"e7e1cf")
+   part(Vector3(0,7.5,1.),Vector3.ONE*.43,"fff1cc")
+  else:
+   part(Vector3.ZERO,Vector3(18,6,75),"1e313f")
+   part(Vector3(0,2.1,0),Vector3(18.28,1.,75.2),"ac3724")
+   part(Vector3(0,6,21),Vector3(16,11,16),"e7e1cf")
+   part(Vector3(0,10,20),Vector3(16.2,2,17),"163559")
+   part(Vector3(0,14,22),Vector3(3.4,7,4),"ac3724")
+   for j in 6:
+    for k in [-1,1]:
+     var h=3.+3.*((j+i+k+2)%3)
+     part(Vector3(k*4.,3.+h*.5,-31+j*7),Vector3(7.7,h,6.6),["c25a29","506878","a19b86","315456"][(j+i+k+2)%4])
   var ship=assembly(details)
-  ship.position=Vector3(-2130-245*(i%3),-12,100-750*i)
   sea_ships.append(ship)
-  ribbon(ship,Vector3(0,.28,37),true)
+  ribbon(ship,Vector3(0,.28,8 if small else 37),true)
+  if small:ship.get_child(0).scale=Vector3(.29,1.,.32)
+  sail_ship(ship,i)
  for j in 2:
   var x=-160.
   var z=-690+j*1100
@@ -1010,12 +1390,7 @@ func waterways():
     var pile=pier+Vector3(21-k*6,-2.55,side*2.34)
     part(pile,Vector3(.53,6.8,.53),"6f5334",Vector3.ZERO,1)
   add_scenery(pier,Vector3(22.,.58,2.7))
- for i in 128:
-  var z=i*22-1620
-  if height(81,z)<-10:continue
-  var a=Vector3(81,height(81,z),z)
-  var b=Vector3(81,height(81,z+22),z+22)
-  part((a+b)*.5,Vector3(7,.29,a.distance_to(b)+.08),"635e55",Vector3(-atan2(b.y-a.y,22.),0,0))
+ roads()
  flush()
  skyline()
  wind_farm()
@@ -1113,12 +1488,13 @@ func update_crew():
   var limbs=crew[i][1]
   var s=1. if i%2 else -1.
   var z=-25.
-  var x=s*21.
+  var x=-61.
+  z=-82.+s*30.
+  person.rotation.y=-PI*.5
   if i<4:
    var t=fposmod(elapsed*1.45+[87.,151.,355.,394.][i],520.)
    z=140.-absf(260.-t)
-   x=s*(35.8-3.6*(1.-smoothstep(12.,21.,absf(z+28.))))
-   x=lerpf(x,s*32.1,smoothstep(95.,105.,absf(z)))
+   x=-47.-i*1.16
    person.rotation.y=PI*(1.-smoothstep(259.,261.,t)+smoothstep(518.,520.,t))
   person.position=Vector3(x,height(x,z),z)
   var swing=sin(elapsed*(6. if i<4 else 2.6)+i)
@@ -1163,7 +1539,7 @@ func traffic_body(limit=0.):
  return body
 
 func traffic():
- for i in 6:
+ for i in 18:
   part(Vector3.ZERO,Vector3(2.65,2.85,24),"e5e5db",Vector3.ZERO,3)
   part(Vector3(0,.56,-9.2),Vector3(1.82,1.1,3.8),"163559",Vector3.ZERO,3)
   part(Vector3(0,2.,9.2),Vector3(.44,4.8,3.25),"ca4828",Vector3(-.38,0,0))
@@ -1176,8 +1552,12 @@ func traffic():
   var plane=traffic_body()
   traffic_nodes.append(plane)
   for s in [-1,1]:ribbon(plane,Vector3(s*4.6,-.9,1.),false)
- for i in 12:
-  var tanker=i>=10
+ for i in 66:
+  if i in [54,60]:
+   fire_engine()
+   cars.append(traffic_body())
+   continue
+  var tanker=i in [56,59,63,65] or (i<54 and i%9==0)
   var color=["ae4527","eee3cc","48769a","543b38","d9a038","568166"][i%6]
   var length_m=3.7 if tanker else 2.3
   part(Vector3(0,.69,0),Vector3(1.96,.72,length_m*2.),"ed7524" if tanker else color)
@@ -1194,35 +1574,74 @@ func traffic():
    part(Vector3(s*.64,.8,-length_m),Vector3(.42,.24,.12),"f8e3ad")
    part(Vector3(s*.64,.8,length_m),Vector3(.39,.22,.12),"ff4825")
    for t in [-1,1]:part(Vector3(s*.96,.39,t*length_m*.69),Vector3(.78,.25,.78),"252529",Vector3(0,0,PI*.5),1)
-  cars.append(traffic_body(900.))
+  cars.append(traffic_body())
  move_traffic()
+
+func sail_ship(ship,i):
+ var small=i>=36
+ var near_port=i>=48
+ var speed=12. if small else 3.8+i*.11
+ var run=5200. if near_port else 38000.
+ var dir=1. if i%2 else -1.
+ var z=fposmod(i*10331.+dir*elapsed*speed,run)-run*.5
+ var x=-2140.-(i%6)*465.-(i%4)*41.
+ if i<24:x-=floori(i/6.)*3680.
+ if near_port:
+  x=-1640.-(i-48)*73.
+  z+=PORT.y
+ ship.position=Vector3(x,-12.+(.17 if small else .06)*sin(elapsed*1.79+i),z)
+ ship.rotation=Vector3(.022*sin(elapsed*2.+i) if small else 0.,PI if dir>0 else 0.,.022*cos(elapsed+i))
+ ship.visible=height(x,z)<-12.6
+
+func drive(car,i):
+ var direction=1. if i%2 else -1.
+ var q=Vector2.ZERO
+ var tangent=Vector2.ZERO
+ var lift=.17
+ if i<54:
+  var route=0 if i<36 else 1+floori((i-36)/6.)
+  var distance_m=route_point(route,1.).distance_to(route_point(route,0.))
+  var speed=19. if route==0 else 12.
+  var t=fposmod((i>>1)/(18. if i<36 else 3.)+direction*elapsed*speed/distance_m,1.)
+  q=route_point(route,t)
+  tangent=(route_point(route,t+.0001)-q).normalized()*direction
+  q+=Vector2(tangent.y,-tangent.x)*2.1
+  lift+=route*.012
+ else:
+  # Round the ends of the two-way service loop at walking speed.
+  var radius=2.04
+  var length_m=594.
+  var lap=2.*(length_m+PI*radius)
+  var dist=fposmod(elapsed*4.6+(i-54)*lap/12.,lap)
+  var side=1. if dist<lap*.5 else -1.
+  var u=fposmod(dist,lap*.5)
+  var a=maxf(0.,u-length_m)/radius
+  tangent=Vector2(-sin(a),cos(a))*side
+  q=Vector2(-34.,0.)+Vector2(radius*cos(a),minf(u,length_m)-length_m*.5+radius*sin(a))*side
+  lift=.025
+ var nose=q+tangent*2.
+ var tail=q-tangent*2.
+ var pitch=atan2(height(nose.x,nose.y)-height(tail.x,tail.y),4.)
+ car.position=Vector3(q.x,height(q.x,q.y)+lift,q.y)
+ car.rotation=Vector3(pitch,atan2(-tangent.x,-tangent.y),0.)
 
 func move_traffic():
  fleet_material.set_shader_parameter("flash",1. if fmod(elapsed,1.2)<.085 else 0.)
  fleet_material.set_shader_parameter("beacon",1. if fmod(elapsed,1.4)<.19 else .08)
  for i in traffic_nodes.size():
   var level=i>>1
-  var direction=-1. if level==1 else 1.
-  var a=elapsed*[.058,.047,.032][level]*direction+i*PI+level*.76
-  var rx=[330.,1220.,3240.][level]
-  var rz=[1150.,1660.,3610.][level]
-  var h=[230.,600.,1350.][level]+[54.,110.,190.][level]*sin(2.*a)
+  var direction=-1. if level%2 else 1.
+  var rx=[330.,1220.,3240.,5220.,8520.,10800.,13200.,15700.,18200.][level]
+  var rz=[1150.,1660.,3610.,6480.,7820.,12300.,13700.,16900.,18400.][level]
+  var a=elapsed*direction*(63.+level*17.)/rz+i*PI+level*.76
+  var x=rx*cos(a)
+  var z=rz*sin(a)
+  var h=230.+level*315.+(54.+level*38.)*sin(2.*a)
   var plane=traffic_nodes[i]
-  plane.position=Vector3(rx*cos(a),h,rz*sin(a))
+  plane.position=Vector3(x,maxf(h,height(x,z)+159.),z)
   plane.rotation=Vector3(0,atan2(direction*rx*sin(a),-direction*rz*cos(a)),direction*.095)
- for i in cars.size():
-  var main=i<8
-  var sign_z=1. if i%2 else -1.
-  var x=81.+sign_z*1.65 if main else sign_z*30.9
-  var z=fposmod((i>>1)*694.+sign_z*elapsed*18.,2794.)-1620. if main else fposmod((i-8)*130.+sign_z*elapsed*4.,520.)-240.
-  var y=height(x,z)
-  cars[i].position=Vector3(x,y+(.14 if main else .025),z)
-  cars[i].rotation=Vector3(atan2(height(x,z+sign_z*2.)-height(x,z-sign_z*2.),4.),PI if sign_z>0. else 0.,0.)
-  cars[i].visible=y>-10.
- for i in sea_ships.size():
-  var ship=sea_ships[i]
-  ship.position.z=fposmod(4500.-750.*i-elapsed*(3.1+i*.24),8800.)-4400.
-  ship.visible=height(ship.position.x,ship.position.z)<-13.
+ for i in cars.size():drive(cars[i],i)
+ for i in sea_ships.size():sail_ship(sea_ships[i],i)
 
 func pier_column(x,z,top,w,color):
  var bottom=height(x,z)-4.
