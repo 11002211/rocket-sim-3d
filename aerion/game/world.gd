@@ -39,6 +39,7 @@ var beacon_energy=0.
 var details=Node3D.new()
 var radar
 var rotors=[]
+var facade=ShaderMaterial.new()
 var ridge_mat=ShaderMaterial.new()
 const LAMPS={"ffbb44":2.15,"ff4825":3.4,"ffc354":2.8,"f8e3ad":1.75,
  "fff1cc":2.35,"26383c":.98,"234554":.73,"a3b1b6":1.05,"2b4248":.61}
@@ -97,7 +98,7 @@ func light_level(col):
 
 func part(p,size,c,rot=Vector3.ZERO,shape=0):
  # Batch foliage by silhouette and cell, not by individual tint.
- var tinted=shape in [2,4,5,6]
+ var tinted=shape in [2,4,5,6,7]
  var key=str(shape) if tinted else str(shape)+c
  if c=="544633" or shape in [2,4,5]:
   key+=str(Vector2i(floor(p.x/750.),floor(p.z/750.)))
@@ -114,7 +115,7 @@ func flush(parent=self):
  for item in batches.values():
   var mesh
   match item[0]:
-   0: mesh=BoxMesh.new()
+   0,7: mesh=BoxMesh.new()
    1:
     mesh=CylinderMesh.new()
     mesh.radial_segments=7 if item[1]=="544633" else 16
@@ -140,7 +141,7 @@ func flush(parent=self):
      ends.add_vertex(Vector3(side,0,side))
     ends.generate_normals()
     mesh=ends.commit()
-  var surface=material(item[1])
+  var surface=facade if item[0]==7 else material(item[1])
   if mesh is ArrayMesh:
    if not mesh.surface_get_material(0):mesh.surface_set_material(0,surface)
   else:mesh.material=surface
@@ -235,6 +236,54 @@ func coast_texture(vertices:PackedVector3Array,side:int):
  var img=Image.create_from_data(side,side,false,Image.FORMAT_RG8,bytes)
  return ImageTexture.create_from_image(img)
 
+# Layer IDs are shared with land.gdshader. Keep all three arrays across sector changes.
+const GROUND_SETS=["grass_ground","rocky_terrain","dense_sand","snow_02","asphalt_02","brushed_concrete_2"]
+var ground_maps={}
+
+func ground_array(channel:String,side:int) -> Texture2DArray:
+ var images:Array[Image]=[]
+ for layer in GROUND_SETS:
+  var path="res://textures/%s_%s_1k.jpg" % [layer,channel]
+  if not ResourceLoader.exists(path):
+   push_warning("Missing terrain texture %s, using procedural terrain." % path)
+   return null
+  var texture=load(path) as Texture2D
+  var image=texture.get_image() if texture else null
+  if not image or image.is_empty():
+   push_error("Cannot read terrain texture "+path)
+   return null
+  if image.is_compressed() and image.decompress()!=OK:
+   push_error("Cannot decompress "+path)
+   return null
+  image.clear_mipmaps()
+  image.convert(Image.FORMAT_RGB8)
+  if image.get_width()!=side or image.get_height()!=side:
+   image.resize(side,side,Image.INTERPOLATE_BILINEAR)
+  if image.generate_mipmaps()!=OK:
+   push_error("Cannot generate terrain mipmaps for "+path)
+   return null
+  images.append(image)
+ var result=Texture2DArray.new()
+ var err=result.create_from_images(images)
+ if err!=OK:
+  push_error("Terrain array %s failed: %s" % [channel,error_string(err)])
+  return null
+ return result
+
+func cache_ground_maps():
+ var channels={"albedo_arr":"diff","normal_arr":"nor_gl","rough_arr":"rough"}
+ for key in channels:
+  var maps=ground_array(channels[key],512 if key=="rough_arr" else 1024)
+  if not maps:
+   ground_maps.clear()
+   return
+  ground_maps[key]=maps
+
+func bind_ground_maps(mat:ShaderMaterial):
+ for key in ground_maps:
+  mat.set_shader_parameter(key,ground_maps[key])
+ mat.set_shader_parameter("pbr_ready",not ground_maps.is_empty())
+
 func ground_material(sea):
  var mat=ShaderMaterial.new()
  mat.shader=preload('res://land.gdshader')
@@ -243,6 +292,7 @@ func ground_material(sea):
  mat.set_shader_parameter('zone',region)
  mat.set_shader_parameter('cloud_drift',CLOUD_DRIFT)
  mat.set_shader_parameter('cloud_scale',CLOUD_SCALE)
+ if not sea:bind_ground_maps(mat)
  ground_surfaces.append(mat)
  sync_surface(mat)
  return mat
@@ -474,17 +524,64 @@ func village(x,z):
    part(center+basis_y*Vector3(side*(w*.5+.04),h-2.,k*d*.31),Vector3(.16,1.48,1.64),"26383c",Vector3(0,yaw,0))
   part(center+basis_y*Vector3(0,h*.49,side*(d*.5+.04)),Vector3(w*.46,1.48,.16),"26383c",Vector3(0,yaw,0))
 
+# Draw the window grid on each instanced wall instead of batching individual panes.
+func setup_facade():
+ facade.shader=Shader.new()
+ facade.shader.code="""
+shader_type spatial;
+uniform float night;
+varying vec2 grid;
+varying float wall;
+varying float seed;
+void vertex(){
+ vec3 size=vec3(length(MODEL_MATRIX[0].xyz),length(MODEL_MATRIX[1].xyz),length(MODEL_MATRIX[2].xyz));
+ wall=1.-abs(NORMAL.y);
+ bool side=abs(NORMAL.x)>.5;
+ vec2 span=vec2(side ? size.z : size.x,size.y);
+ vec2 uv=vec2(side ? VERTEX.z : VERTEX.x,VERTEX.y)+.5;
+ grid=uv*max(vec2(1.),round(span/vec2(3.45,4.)));
+ seed=dot(MODEL_MATRIX[3].xz,vec2(.17,.39))+dot(NORMAL,vec3(5.,0.,11.));
+}
+void fragment(){
+ vec2 aa=clamp(fwidth(grid)*.5,vec2(.01),vec2(.48));
+ vec2 border=abs(fract(grid)-.5);
+ vec2 pane=1.-smoothstep(vec2(.32,.29)-aa,vec2(.32,.29)+aa,border);
+ float fade=smoothstep(.32,.95,max(aa.x,aa.y)*2.);
+ float glass=wall*mix(pane.x*pane.y,.37,fade);
+ vec2 cell=floor(grid)+seed;
+ float room=fract(sin(dot(cell,vec2(12.9898,78.233)))*4375.5453);
+ float lit=mix(step(.48,room),.52,fade);
+ ALBEDO=mix(COLOR.rgb,vec3(.04,.092,.13),glass);
+ ROUGHNESS=mix(.84,.26,glass);
+ EMISSION=vec3(1.,.54,.22)*night*glass*lit*1.65;
+}
+"""
+
 func city_block(x,z):
- var h=rng.randf_range(25,185)
+ var style=rng.randi_range(0,3)
+ var wall=["b5aa97","778f9c","a37360","c6c6b7"][style]
+ var w=[30.,21.,26.,23.][style]*rng.randf_range(.91,1.08)
+ var d=[21.,25.,28.,19.][style]*rng.randf_range(.92,1.08)
+ var h=4.*rng.randi_range(7,[17,46,24,35][style])
  var base=Vector3(x,height(x,z)-2,z)
- var w=rng.randf_range(20,28)
- var d=rng.randf_range(18,28)
- add_scenery(base+Vector3.UP*h*.5,Vector3(w,h,d)*.5)
- part(base+Vector3.UP*h*.5,Vector3(w,h,d),"586977")
- for k in range(1,int(h*.2)):
-  var lit=rng.randf()<.64
-  part(base+Vector3.UP*k*5.,Vector3(w+.28,1.28,d+.28),"a3b1b6" if lit else "233841")
- part(base+Vector3.UP*h,Vector3(w*.54,2.6,d*.52),"384951")
+ var upper=4.*maxi(1,roundi(h*.037))
+ var body=h-upper
+ var inset=[.78,.69,.83,.73][style]
+ var roof=base+Vector3.UP*h
+ part(base+Vector3.UP*body*.5,Vector3(w,body,d),wall,Vector3.ZERO,7)
+ part(roof-Vector3.UP*upper*.5,Vector3(w*inset,upper,d*inset),wall,Vector3.ZERO,7)
+ add_scenery(base+Vector3.UP*body*.5,Vector3(w,body,d)*.5)
+ add_scenery(roof-Vector3.UP*upper*.5,Vector3(w*inset,upper,d*inset)*.5)
+ for side in [-1,1]:
+  var unit=roof+Vector3(side*w*.16,1.15,d*.09)
+  var size=Vector3(w*.19,2.3,d*.26)
+  part(unit,size,"384951")
+  add_scenery(unit,size*.5)
+ if style in [1,3]:
+  var mast=roof+Vector3(0,4.,-d*.19)
+  part(mast,Vector3(.24,8.,.24),"657478")
+  part(mast+Vector3.UP*4.,Vector3.ONE*.42,"ff4825")
+  add_scenery(mast,Vector3(.18,4.,.18))
 
 func airport():
  obstacles.clear()
@@ -524,23 +621,43 @@ func airport():
  sock.position=Vector3(21,8,-7)
  for j in 7:part(Vector3(.26+j*.48,-j*.086,0),Vector3.ONE*(.91-j*.076)+Vector3(0,-.403+j*.076,0),'e6461c' if j%2==0 else 'f5eddd',Vector3(0,0,1.39),1)
  flush(sock)
+ ground_crew()
 # Faceted boulders and rounded crowns share the same cell/visibility rules as pine.
 func nature_mesh(rock):
  var st=SurfaceTool.new()
  st.begin(Mesh.PRIMITIVE_TRIANGLES)
- var count=6 if rock else 8
- var bottom=[]
- var top=[]
- for j in count:
-  var a=TAU*j/count
+ if not rock:
+  # Three overlapping crowns in one instanced mesh, with separate smooth normals.
+  var leaf=SphereMesh.new()
+  leaf.height=2.
+  leaf.radius=1.
+  leaf.radial_segments=8
+  leaf.rings=3
+  var centers=[Vector3(-.2,-.08,.07),Vector3(.19,-.03,-.09),Vector3(.025,.18,.08)]
+  var radii=[Vector3(.35,.32,.4),Vector3(.34,.36,.36),Vector3(.365,.39,.35)]
+  for i in 3:
+   var basis=Basis(Vector3.UP,.81*i).scaled_local(radii[i])
+   st.append_from(leaf,0,Transform3D(basis,centers[i]))
+  return st.commit()
+ # Unequal ledges and a tilted polygonal cap, with flat fracture faces.
+ st.set_smooth_group(-1)
+ var layer=[]
+ const SIDES=10
+ for j in SIDES:
+  var a=TAU*j/SIDES
   var axis=Vector3(sin(a),0,cos(a))
-  bottom.append(axis*(.48+.066*sin(j*12.7+1.))+Vector3.DOWN*.23)
-  top.append(axis*(.31+.08*cos(j*4.)) + Vector3(.08 if rock else 0.,.25+.09*sin(j*3.6),0))
- for j in count:
-  var k=(j+1)%count
-  var peak=Vector3(.09,.41,.08) if rock else Vector3(0,.54,0)
-  for v in [bottom[j],top[j],bottom[k],bottom[k],top[j],top[k],top[j],peak,top[k],bottom[j],bottom[k],Vector3.DOWN*.46]:
-   st.add_vertex(v)
+  var r=.51+.053*sin(4.*a+.7)+.047*cos(3.*a)
+  layer.append([
+   axis*r+Vector3.DOWN*.13,
+   axis*(r-.035+.045*sin(3.*a))+Vector3(.025,.48+.12*cos(2.*a),-.03),
+   axis*(r*.65)+Vector3(-.055,.82+.095*sin(a)+.046*cos(3.*a),.045)])
+ for j in SIDES:
+  var u=layer[j]
+  var v=layer[(j+1)%SIDES]
+  for k in 2:
+   for point in [u[k],u[k+1],v[k],v[k],u[k+1],v[k+1]]:st.add_vertex(point)
+  if j>0 and j<SIDES-1:
+   for point in [layer[0][2],v[2],u[2],layer[0][0],u[0],v[0]]:st.add_vertex(point)
  st.generate_normals()
  return st.commit()
 
@@ -553,13 +670,19 @@ func grove_member(x,z):
  var p=Vector3(x,y,z)
  var spin=rng.randf_range(0,TAU)
  var arid=region in [5,7]
- if arid or y< -6. or slope>1.8 or y>395. or rng.randf()<(.32 if region==3 else .056):
-  var tint=["706c5f","828892","827c6e","958369","736e66","b87c46","616659","bdd6e4"][region]
-  var size=rng.randf_range(1.6,6.8)*(1.54 if arid else 1.)
-  var scale_v=Vector3(size,size*rng.randf_range(.48,1.1),size*.81)
-  part(p,scale_v,tint,Vector3(.13*sin(spin),spin,.12*cos(spin)),5)
-  add_scenery(p,scale_v*.43)
+ var shore=y< -6.
+ var outcrop=slope>1.8 or shore or y>395.
+ var chance=lerpf(.12 if arid else .012,.79,smoothstep(.45,1.8,slope))
+ if outcrop or rng.randf()<chance:
+  if absf(x)<120.:return
+  var tint=["706c5f","828892","827c6e","958369","736e66","b87c46","616659","89939e"][region]
+  var size=rng.randf_range(.85,3.1 if arid or shore else 4.8)
+  var rise=size*rng.randf_range(.38,.66)
+  var scale_v=Vector3(size,rise,size*rng.randf_range(.64,.92))
+  part(Vector3(x,y-rise*.25,z),scale_v,tint,Vector3(.09*sin(spin),spin,.08*cos(spin)),5)
+  add_scenery(p+Vector3.UP*rise*.21,scale_v*Vector3(.5,.42,.5))
   return
+ if arid:return
  var bush=region==3 or rng.randf()<.12
  var h=rng.randf_range(1.3,3.4) if bush else rng.randf_range(7.,18.)
  var broad=bush or rng.randf()<[.39,.11,.57,1.,.4,0.,.69,0.][region]
@@ -648,25 +771,31 @@ func _ready():
  sky_mat.set_shader_parameter('grain',grain)
  dome.material_override=sky_mat
  add_child(dome)
- # The far ridge uses the same fog colour, with controlled extinction at 8–11 km.
- ridge_mat.shader=Shader.new()
- ridge_mat.shader.code="""
+ # Terrain and distant rock use one shader and the same Environment fog as buildings.
+ cache_ground_maps()
+ ridge_mat.shader=preload("res://land.gdshader")
+ # Older installations have the original land shader without the ridge branch.
+ if ridge_mat.shader.code.contains("uniform bool ridge"):
+  bind_ground_maps(ridge_mat)
+ else:
+  ridge_mat.shader=Shader.new()
+  ridge_mat.shader.code="""
 shader_type spatial;
-render_mode cull_disabled,fog_disabled;
-uniform vec3 haze;
-uniform vec3 rock;
-uniform float storm;
-varying float elevation;
-void vertex(){elevation=VERTEX.y;}
+render_mode cull_disabled;
+uniform vec3 ridge_tint;
+varying float y;
+void vertex(){y=VERTEX.y;}
 void fragment(){
- float distance_fade=smoothstep(5800.,12200.,length(VERTEX));
- float visibility=mix(.46,.065,distance_fade)*(1.-.86*storm);
- vec3 base=mix(rock,vec3(.81,.86,.91),smoothstep(1190.,1860.,elevation));
- ALBEDO=base*visibility;
- ROUGHNESS=1.;
- EMISSION=haze*(1.-visibility);
+ ALBEDO=mix(ridge_tint*(.92+.08*sin(y*.085)),vec3(.81,.86,.91),smoothstep(1190.,1860.,y));
+ ROUGHNESS=.94;
 }
 """
+ ridge_mat.set_shader_parameter("ridge",true)
+ ridge_mat.set_shader_parameter("grain",grain)
+ ridge_mat.set_shader_parameter("cloud_scale",CLOUD_SCALE)
+ ridge_mat.set_shader_parameter("cloud_drift",CLOUD_DRIFT)
+ setup_facade()
+ prepare_fleet()
  weather(1,0)
  terrain()
  airport()
@@ -677,6 +806,7 @@ func weather(day,rain):
  daylight=day
  storm=rain
  night=clampf(1.-smoothstep(.07,.63,day)+rain*.86,0.,1.)
+ facade.set_shader_parameter("night",night)
  for col in LAMPS:
   if finishes.has(col):light_level(col)
  var s=Vector3(.56,.14+day*.59,-.69).normalized()
@@ -686,7 +816,7 @@ func weather(day,rain):
  env.tonemap_exposure=.89-.085*day+.04*rain
  env.ambient_light_sky_contribution=.56+.14*day
  env.ambient_light_energy=.245+.085*day+.035*rain
- env.fog_density=.00038+rain*.00139
+ env.fog_density=lerpf(.000215,.00088,smoothstep(0.,1.,rain))
  env.fog_sun_scatter=(.12+.15*(1.-day))*(1.-.8*rain)
  # ProceduralSkyMaterial reads the same DirectionalLight3D as the dome.
  var horizon=Color(.96,.68,.46).lerp(Color(.84,.89,.91),day)
@@ -698,14 +828,15 @@ func weather(day,rain):
  ambient.sky_top_color=zenith.lerp(overcast,rain*.52)
  ambient.sky_horizon_color=horizon.lerp(overcast,rain*.52)
  ambient.ground_horizon_color=ambient.sky_horizon_color
- env.fog_light_color=ambient.sky_horizon_color.lerp(Color('85acce'),.21+.32*s.y).lerp(Color('627687'),rain*.52)
- ridge_mat.set_shader_parameter("haze",rgb(env.fog_light_color))
- ridge_mat.set_shader_parameter("storm",rain)
+ # The dome receives linear vectors, while Environment takes an sRGB colour.
+ var haze=horizon.lerp(overcast,smoothstep(0.,1.,rain)*.82)
+ env.fog_light_color=haze.linear_to_srgb()
  sunlight={
   "sun":s, "sun_color":rgb(solar.light_color),
   "horizon":rgb(ambient.sky_horizon_color), "zenith":rgb(ambient.sky_top_color),
   "storm":rain, "cloud_shift":Vector2(s.x,s.z)*(.095/(.075+s.y))
  }
+ sync_surface(ridge_mat)
  for mat in ground_surfaces:sync_surface(mat)
  sky_mat.set_shader_parameter('sun',s)
  sky_mat.set_shader_parameter('daylight',day)
@@ -720,15 +851,8 @@ func tick(dt,cam,wind):
  for rotor in rotors:rotor.rotate_z(dt*speed)
  if finishes.has("ff4825"):
   finishes["ff4825"].emission_energy_multiplier=beacon_energy*(1. if fmod(elapsed,1.4)<.19 else .105)
- for j in traffic_nodes.size():
-  var a=elapsed*.051+j*1.53
-  var node=traffic_nodes[j]
-  node.position=Vector3(480*cos(a),430+sin(a*2)*25+j*113,800*sin(a))
-  node.rotation=Vector3(0,PI-a,-.18)
- for i in cars.size():
-  var z=fmod(i*467.+elapsed*18.,2816.)-1620
-  cars[i].position=Vector3(81,height(81,z),z)
-  cars[i].visible=cars[i].position.y>-10
+ move_traffic()
+ if absf(cam.x)<165. and absf(cam.z)<265. and cam.y<125.:update_crew()
  dome.global_position=cam
  sock.rotation.y=atan2(-wind.z,wind.x)+sin(elapsed*2)*.12
  sock.rotation.z=.07*sin(elapsed*5)
@@ -767,6 +891,8 @@ func sector(i):
  region=i
  woods.clear()
  rotors.clear()
+ crew.clear()
+ sea_ships.clear()
  details.queue_free()
  details=Node3D.new()
  for c in get_children():
@@ -785,24 +911,41 @@ func skyline():
  st.begin(Mesh.PRIMITIVE_TRIANGLES)
  var relief=[1120.,2020.,785.,655.,960.,840.,1110.,1530.][region]
  var tint=["566d72","8394ab","587e88","98795e","566278","be8056","426c69","b3c9e1"][region]
- ridge_mat.set_shader_parameter("rock",rgb(Color(tint)))
- var first=[]
- var previous=[]
- for j in 193:
-  var angle=TAU*j/192.
-  var dir=Vector3(cos(angle),0,sin(angle))
-  var edge=dir*(7560./maxf(absf(dir.x),absf(dir.z)))
+ ridge_mat.set_shader_parameter("zone",region)
+ ridge_mat.set_shader_parameter("ridge_tint",rgb(Color(tint)))
+ # Sample a closed circle, using explicit octaves to avoid fine terrain noise.
+ var profile=noise.duplicate()
+ profile.fractal_type=FastNoiseLite.FRACTAL_NONE
+ profile.frequency=1.
+ const SEGMENTS=192
+ const ROWS=5
+ var spread=[2.35,3.,1.75,2.1,2.55,1.85,2.45,2.8][region]
+ for j in SEGMENTS:
+  var angle=TAU*j/SEGMENTS
+  var q=Vector2(cos(angle),sin(angle))
+  var dir=Vector3(q.x,0,q.y)
+  var edge=dir*(7680./maxf(absf(q.x),absf(q.y)))
   var h=height(edge.x,edge.z)
-  var crest=relief*(.52+.28*sin(angle*7.+region)+.34*absf(noise.get_noise_2d(dir.x*8320.,dir.z*8320.))+.23*sin(j*17.1))
-  var rim=dir*11500.
-  var row=[edge-Vector3.UP*530.,edge+dir*94.+Vector3.UP*maxf(-16.,h-21.),edge.lerp(rim,.48)+Vector3.UP*(.24*crest),rim+Vector3.UP*crest]
-  if j==0:first=row
-  if j==192:row=first
-  if j>0:
-   for k in 3:
-    for v in [previous[k],previous[k+1],row[k],row[k],previous[k+1],row[k+1]]:
-     st.add_vertex(v)
-  previous=row
+  var t=q*spread
+  var valley=profile.get_noise_2d(t.x,t.y)
+  var ridge1=profile.get_noise_2d(t.x*2.1,t.y*2.1)
+  var ridge2=profile.get_noise_2d(t.x*4.1,t.y*4.1)
+  var folds=.7*(1.-sqrt(ridge1*ridge1+.025))+.3*(1.-sqrt(ridge2*ridge2+.04))
+  var crest=relief*(.19+smoothstep(-.68,.58,valley)*(.47+.65*folds))
+  var rim=dir*(11520.+240.*ridge1)
+  var foot=maxf(-18.,h*.78-35.)
+  var shoulder=lerpf(foot,crest,.58+.15*ridge2)
+  for point in [edge-dir*280.-Vector3.UP*420.,
+                edge+dir*55.+Vector3.UP*foot,
+                edge.lerp(rim,.52+.09*ridge1)+Vector3.UP*shoulder,
+                rim+Vector3.UP*crest,
+                dir*12100.+Vector3.UP*(crest*.38)]:
+   st.add_vertex(point)
+ for j in SEGMENTS:
+  for k in ROWS-1:
+   var a=j*ROWS+k
+   var b=((j+1)%SEGMENTS)*ROWS+k
+   for idx in [a,a+1,b,b,a+1,b+1]:st.add_index(idx)
  st.generate_normals()
  var ridge=MeshInstance3D.new()
  ridge.mesh=st.commit()
@@ -840,12 +983,14 @@ func wind_farm():
   flush(rotor)
 
 func waterways():
- # position-independent ocean traffic, coastal marker and road
  for i in 6:
-  var p=Vector3(-2130-245*(i%3),-12,390-750*i)
-  part(p,Vector3(18,6,75),"1e313f")
-  part(p+Vector3(0,6,21),Vector3(16,11,16),"e7e1cf")
-  for j in 6:part(p+Vector3(0,5,-31+j*7),Vector3(15,6,6),'c25a29' if (j+i)%2 else '506878')
+  part(Vector3.ZERO,Vector3(18,6,75),"1e313f")
+  part(Vector3(0,6,21),Vector3(16,11,16),"e7e1cf")
+  for j in 6:part(Vector3(0,5,-31+j*7),Vector3(15,6,6),'c25a29' if (j+i)%2 else '506878')
+  var ship=assembly(details)
+  ship.position=Vector3(-2130-245*(i%3),-12,100-750*i)
+  sea_ships.append(ship)
+  ribbon(ship,Vector3(0,.28,37),true)
  for j in 2:
   var x=-160.
   var z=-690+j*1100
@@ -874,23 +1019,404 @@ func waterways():
  flush()
  skyline()
  wind_farm()
-func traffic():
- for j in 4:
-  var p=Node3D.new()
-  add_child(p)
-  traffic_nodes.append(p)
-  part(Vector3.ZERO,Vector3(1.09,1.17,9.5),"e5d6b9",Vector3.ZERO,3)
-  part(Vector3(0,.22,-.3),Vector3(12,.19,1.93),"cfb481",Vector3.ZERO,3)
-  part(Vector3(0,.4,3.3),Vector3(4,.14,1.1),"c35134",Vector3.ZERO,3)
-  part(Vector3(0,.79,3.41),Vector3(.15,1.66,1.2),"b03629",Vector3.ZERO,3)
-  flush(p)
- for j in 6:
-  var car=Node3D.new()
-  add_child(car)
-  cars.append(car)
-  part(Vector3(0,.58,0),Vector3(1.97,1.04,4.6),"913920" if j%2 else "c9c0a6")
-  part(Vector3(0,1.34,.2),Vector3(1.75,.68,2.65),"344256")
+ landmarks()
+
+# Merge rigid parts into one surface per moving body. UV.x selects lamp behaviour.
+var crew=[]
+var sea_ships=[]
+var fleet_material=ShaderMaterial.new()
+var primitives={}
+var ribbons={}
+
+func prepare_fleet():
+ fleet_material.shader=Shader.new()
+ fleet_material.shader.code="""
+shader_type spatial;
+uniform float flash;
+uniform float beacon;
+void fragment(){
+ float lamp=UV.x;
+ float power=lamp>2.5 ? beacon : (lamp>1.5 ? flash : lamp);
+ ALBEDO=COLOR.rgb;
+ EMISSION=COLOR.rgb*power*2.4;
+ ROUGHNESS=mix(.78,.19,UV.y);
+ METALLIC=UV.y*.52;
+}
+"""
+ var tube=CylinderMesh.new()
+ tube.height=1.
+ tube.radial_segments=8
+ tube.rings=0
+ var oval=SphereMesh.new()
+ oval.radial_segments=8
+ oval.rings=3
+ oval.height=1.
+ var meshes={0:BoxMesh.new(),1:tube,3:oval}
+ for kind in meshes:primitives[kind]=meshes[kind].surface_get_arrays(0)
+
+func assembly(parent,limit=0.):
+ var st=SurfaceTool.new()
+ st.begin(Mesh.PRIMITIVE_TRIANGLES)
+ for batch in batches.values():
+  var src=primitives[batch[0]]
+  var color=batch[1]
+  var lamp=1. if LAMPS.has(color) or color=="38d970" else 0.
+  if color=="fffefe":lamp=2.
+  if color=="ff3020":lamp=3.
+  st.set_color(Color(color).srgb_to_linear())
+  st.set_uv(Vector2(lamp,1. if color=="163559" else 0.))
+  for xf in batch[2]:
+   var normals=xf.basis.inverse().transposed()
+   for index in src[Mesh.ARRAY_INDEX]:
+    st.set_normal((normals*src[Mesh.ARRAY_NORMAL][index]).normalized())
+    st.add_vertex(xf*src[Mesh.ARRAY_VERTEX][index])
+ batches.clear()
+ st.index()
+ var node=MeshInstance3D.new()
+ node.mesh=st.commit()
+ node.material_override=fleet_material
+ node.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+ node.visibility_range_end=limit
+ parent.add_child(node)
+ return node
+
+func ground_crew():
+ for i in 6:
+  var worker=Node3D.new()
+  details.add_child(worker)
+  var vest="f2a900" if i%2 else "e65c00"
+  part(Vector3(0,1.16,0),Vector3(.46,.68,.285),vest)
+  part(Vector3(0,1.13,0),Vector3(.47,.079,.30),"ecefd0")
+  part(Vector3(0,1.66,0),Vector3(.29,.33,.29),"af7351",Vector3.ZERO,3)
+  part(Vector3(0,1.81,-.03),Vector3(.36,.13,.39),"ffce44",Vector3.ZERO,1)
+  assembly(worker,110.)
+  var limbs=[]
   for s in [-1,1]:
-   part(Vector3(s*.61,.79,2.32),Vector3(.44,.24,.09),"f8e3ad")
-   for t in [-1,1]:part(Vector3(s*.95,.37,t*1.5),Vector3(.72,.25,.72),"252529",Vector3(0,0,1.571),1)
-  flush(car)
+   part(Vector3(0,-.31,0),Vector3(.145,.63,.16),vest)
+   if i>=4:
+    part(Vector3(0,-.83,0),Vector3(.067,.47,.067),"ffbb44")
+    part(Vector3(0,-1.07,0),Vector3.ONE*.11,"ffc354")
+   var arm=assembly(worker,110.)
+   arm.position=Vector3(s*.3,1.43,0)
+   limbs.append(arm)
+   part(Vector3(0,-.41,0),Vector3(.18,.82,.2),"252b34")
+   part(Vector3(0,-.8,-.04),Vector3(.19,.13,.3),"151920")
+   var leg=assembly(worker,110.)
+   leg.position=Vector3(s*.12,.87,0)
+   limbs.append(leg)
+  crew.append([worker,limbs])
+ update_crew()
+
+func update_crew():
+ for i in crew.size():
+  var person=crew[i][0]
+  var limbs=crew[i][1]
+  var s=1. if i%2 else -1.
+  var z=-25.
+  var x=s*21.
+  if i<4:
+   var t=fposmod(elapsed*1.45+[87.,151.,355.,394.][i],520.)
+   z=140.-absf(260.-t)
+   x=s*(35.8-3.6*(1.-smoothstep(12.,21.,absf(z+28.))))
+   x=lerpf(x,s*32.1,smoothstep(95.,105.,absf(z)))
+   person.rotation.y=PI*(1.-smoothstep(259.,261.,t)+smoothstep(518.,520.,t))
+  person.position=Vector3(x,height(x,z),z)
+  var swing=sin(elapsed*(6. if i<4 else 2.6)+i)
+  if i<4:
+   limbs[0].rotation.x=swing*.48
+   limbs[2].rotation.x=-swing*.48
+   limbs[1].rotation.x=-swing*.42
+   limbs[3].rotation.x=swing*.42
+  else:
+   limbs[0].rotation.z=-2.15-.73*swing
+   limbs[2].rotation.z=2.15+.73*swing
+
+func ribbon(parent,at,wake):
+ if not ribbons.has(wake):
+  var st=SurfaceTool.new()
+  st.begin(Mesh.PRIMITIVE_TRIANGLES)
+  var length_m=141. if wake else 185.
+  for k in [0,1,2,2,1,3]:
+   var far_end=k>=2
+   var w=(23. if far_end else 7.) if wake else (2.1 if far_end else .43)
+   st.set_color(Color(1.,1.,1.,0. if far_end else .42))
+   st.add_vertex(Vector3(w*(-1 if k%2 else 1),0,length_m if far_end else 0.))
+  var mat=StandardMaterial3D.new()
+  mat.vertex_color_use_as_albedo=true
+  mat.transparency=BaseMaterial3D.TRANSPARENCY_ALPHA
+  mat.cull_mode=BaseMaterial3D.CULL_DISABLED
+  mat.shading_mode=BaseMaterial3D.SHADING_MODE_UNSHADED
+  mat.emission_enabled=true
+  mat.emission=Color(.22,.25,.29)
+  st.set_material(mat)
+  ribbons[wake]=st.commit()
+ var trace=MeshInstance3D.new()
+ trace.mesh=ribbons[wake]
+ trace.position=at
+ trace.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+ parent.add_child(trace)
+
+func traffic_body(limit=0.):
+ var body=Node3D.new()
+ add_child(body)
+ assembly(body,limit)
+ return body
+
+func traffic():
+ for i in 6:
+  part(Vector3.ZERO,Vector3(2.65,2.85,24),"e5e5db",Vector3.ZERO,3)
+  part(Vector3(0,.56,-9.2),Vector3(1.82,1.1,3.8),"163559",Vector3.ZERO,3)
+  part(Vector3(0,2.,9.2),Vector3(.44,4.8,3.25),"ca4828",Vector3(-.38,0,0))
+  for s in [-1,1]:
+   part(Vector3(s*6,0,.34),Vector3(13.,.41,3.15),"ccd2d4",Vector3(0,-s*.34,0))
+   part(Vector3(s*2.5,1.,9.),Vector3(5.3,.28,1.8),"d5dde1",Vector3(0,-s*.28,0))
+   part(Vector3(s*4.6,-.92,-1.),Vector3(1.6,1.64,4.4),"436382",Vector3.ZERO,3)
+   part(Vector3(s*12.2,0,2.48),Vector3.ONE*.62,"ff4825" if s<0 else "38d970")
+  part(Vector3(0,4.25,10.15),Vector3.ONE*.68,"fffefe")
+  var plane=traffic_body()
+  traffic_nodes.append(plane)
+  for s in [-1,1]:ribbon(plane,Vector3(s*4.6,-.9,1.),false)
+ for i in 12:
+  var tanker=i>=10
+  var color=["ae4527","eee3cc","48769a","543b38","d9a038","568166"][i%6]
+  var length_m=3.7 if tanker else 2.3
+  part(Vector3(0,.69,0),Vector3(1.96,.72,length_m*2.),"ed7524" if tanker else color)
+  if tanker:
+   part(Vector3(0,1.64,-2.67),Vector3(2.,1.52,1.96),"f7f5eb")
+   part(Vector3(0,1.9,-3.67),Vector3(1.84,.65,.08),"163559")
+   part(Vector3(0,1.83,.95),Vector3(2.,5.1,2.),"f8f6ef",Vector3(PI*.5,0,0),1)
+   for z in [-.8,2.7]:part(Vector3(0,1.83,z),Vector3(2.06,.34,2.06),"ed7524",Vector3(PI*.5,0,0),1)
+  else:
+   part(Vector3(0,1.32,.31),Vector3(1.71,.71,2.34),"163559",Vector3(-.07,0,0))
+   part(Vector3(0,1.29,-.96),Vector3(1.69,.88,.31),"163559",Vector3(.65,0,0))
+   part(Vector3(0,1.72,.26),Vector3(1.78,.12,2.22),color)
+  for s in [-1,1]:
+   part(Vector3(s*.64,.8,-length_m),Vector3(.42,.24,.12),"f8e3ad")
+   part(Vector3(s*.64,.8,length_m),Vector3(.39,.22,.12),"ff4825")
+   for t in [-1,1]:part(Vector3(s*.96,.39,t*length_m*.69),Vector3(.78,.25,.78),"252529",Vector3(0,0,PI*.5),1)
+  cars.append(traffic_body(900.))
+ move_traffic()
+
+func move_traffic():
+ fleet_material.set_shader_parameter("flash",1. if fmod(elapsed,1.2)<.085 else 0.)
+ fleet_material.set_shader_parameter("beacon",1. if fmod(elapsed,1.4)<.19 else .08)
+ for i in traffic_nodes.size():
+  var level=i>>1
+  var direction=-1. if level==1 else 1.
+  var a=elapsed*[.058,.047,.032][level]*direction+i*PI+level*.76
+  var rx=[330.,1220.,3240.][level]
+  var rz=[1150.,1660.,3610.][level]
+  var h=[230.,600.,1350.][level]+[54.,110.,190.][level]*sin(2.*a)
+  var plane=traffic_nodes[i]
+  plane.position=Vector3(rx*cos(a),h,rz*sin(a))
+  plane.rotation=Vector3(0,atan2(direction*rx*sin(a),-direction*rz*cos(a)),direction*.095)
+ for i in cars.size():
+  var main=i<8
+  var sign_z=1. if i%2 else -1.
+  var x=81.+sign_z*1.65 if main else sign_z*30.9
+  var z=fposmod((i>>1)*694.+sign_z*elapsed*18.,2794.)-1620. if main else fposmod((i-8)*130.+sign_z*elapsed*4.,520.)-240.
+  var y=height(x,z)
+  cars[i].position=Vector3(x,y+(.14 if main else .025),z)
+  cars[i].rotation=Vector3(atan2(height(x,z+sign_z*2.)-height(x,z-sign_z*2.),4.),PI if sign_z>0. else 0.,0.)
+  cars[i].visible=y>-10.
+ for i in sea_ships.size():
+  var ship=sea_ships[i]
+  ship.position.z=fposmod(4500.-750.*i-elapsed*(3.1+i*.24),8800.)-4400.
+  ship.visible=height(ship.position.x,ship.position.z)<-13.
+
+func pier_column(x,z,top,w,color):
+ var bottom=height(x,z)-4.
+ var center=Vector3(x,(bottom+top)*.5,z)
+ var size=Vector3(w,maxf(1.,top-bottom),w)
+ part(center,size,color)
+ add_scenery(center,size*.5)
+
+func helipad(p):
+ part(p,Vector3(30,1.,30),"444e50",Vector3.ZERO,1)
+ for s in [-1,1]:part(p+Vector3(s*4,.58,0),Vector3(1.6,.16,14),"fff1cc")
+ part(p+Vector3.UP*.58,Vector3(8,.16,1.6),"fff1cc")
+ for i in 12:
+  var a=i*TAU/12
+  part(p+Vector3(13*cos(a),1,13*sin(a)),Vector3.ONE*.85,"ffbb44")
+
+func lookout(x,z,h):
+ var top=height(x,z)+h
+ var p=Vector3(x,top,z)
+ for s in [-1,1]:
+  for t in [-1,1]:
+   pier_column(x+s*6,z+t*6,top,1.7,"586674")
+   for k in 5:
+    beam(p+Vector3(s*6,-k*h*.2,t*6),p+Vector3(-s*6,-(k+1)*h*.2,t*6),1.1,"778492")
+ part(p,Vector3(23,2,23),"48545e")
+ part(p+Vector3.UP*5,Vector3(16,8,16),"163559")
+ part(p+Vector3.UP*10,Vector3(20,2,20),"ce5126")
+ add_scenery(p+Vector3.UP*5,Vector3(11,6,11))
+ part(p+Vector3.UP*12,Vector3.ONE*2,"ff3020")
+
+func span_bridge(arch):
+ var z=1540. if arch else -1810.
+ var west=-1530.
+ var east=-450.
+ var deck=28.
+ for j in 37:deck=maxf(deck,height(west+j*30,z)+9.)
+ var steel="ac472d" if arch else "d9dcd1"
+ for j in 36:
+  var c=Vector3(west+15+j*30,deck,z)
+  part(c,Vector3(30.1,6,24),"5a6065")
+  add_scenery(c,Vector3(15,3,12))
+ for side in [-1,1]:
+  var line=z+side*11
+  for j in 7:
+   var x=west+j*180
+   var tower=not arch and j in [1,5]
+   pier_column(x,line,deck+(127. if tower else 0.),7,steel)
+   if tower:
+    part(Vector3(x,deck+119,z),Vector3(8,7,30),steel)
+    part(Vector3(x,deck+130,line),Vector3.ONE*3,"ff3020")
+  var prev=Vector3.ZERO
+  for j in 49:
+   var u=j/48.
+   var t=clampf((u-.166667)*1.5,0.,1.)
+   var rise=12.+110.*pow(2.*t-1.,2.)
+   if arch:rise=5.+118.*absf(sin(2.*PI*u))
+   elif j<8 or j>40:rise=5.+117.*minf(u,1.-u)*6.
+   var point=Vector3(lerpf(west,east,u),deck+rise,line)
+   if j>0:beam(prev,point,5. if arch else 2.8,steel)
+   beam(point,Vector3(point.x,deck,line),1.45,steel)
+   prev=point
+
+func landmarks():
+ var peak=Vector3(0,-INF,0)
+ for i in 13:
+  for j in 11:
+   var x=1350.+i*85.
+   var z=940.+j*95.
+   var y=height(x,z)
+   if y>peak.y:peak=Vector3(x,y,z)
+ match region:
+  0:
+   lookout(peak.x,peak.z,86.)
+   var prev=Vector3.ZERO
+   for i in 8:
+    var x=peak.x-140.
+    var z=peak.z-i*112.
+    var p=Vector3(x,height(x,z)+57,z)
+    pier_column(x,z,p.y,4,"65717b")
+    part(p,Vector3(32,4,5),"48545e")
+    if i>0:
+     for s in [-1,1]:
+      var off=Vector3.RIGHT*s*12
+      beam(prev+off,p+off,1.1,"454852")
+      part((prev+p)*.5+off-Vector3.UP*6,Vector3(7,10,8),"cf3e21")
+    prev=p
+  1:
+   pier_column(peak.x,peak.z,peak.y+31,36,"acb7bf")
+   var center=peak+Vector3.UP*40
+   part(center,Vector3.ONE*56,"f1f6f9",Vector3.ZERO,3)
+   add_scenery(center,Vector3.ONE*25)
+   for i in 8:
+    var a=i*TAU/8
+    for j in 2:
+     var b=a+(.3927 if j==0 else -.3927)
+     var point=center+Vector3(28*cos(a),0,28*sin(a))
+     var high=center+Vector3(19*cos(b),20.,19*sin(b))
+     beam(point,high,.85,"abbcc7")
+     beam(high,center+Vector3.UP*28,.85,"abbcc7")
+     if j==0:beam(high,center+Vector3(19*cos(b+TAU/8),20.,19*sin(b+TAU/8)),.85,"abbcc7")
+   part(center+Vector3.UP*29,Vector3.ONE*3,"ff3020")
+   pier_column(peak.x+49,peak.z,peak.y+3,22,"758593")
+   helipad(peak+Vector3(49,3,0))
+  2:
+   span_bridge(false)
+   var p=Vector3(-1840,37,1450)
+   for s in [-1,1]:
+    for t in [-1,1]:pier_column(p.x+s*39,p.z+t*31,p.y,11,"ec7425")
+   part(p,Vector3(105,9,82),"e37823")
+   part(p+Vector3(21,15,0),Vector3(39,24,57),"f5d560")
+   pier_column(p.x+20,p.z,p.y+91,6,"ea8721")
+   beam(p+Vector3(20,82,0),p+Vector3(69,96,0),4,"ffc354")
+   helipad(p+Vector3(-27,6,0))
+  3:
+   var x=1490.
+   var z=-1980.
+   var floor_y=-INF
+   for i in 31:floor_y=maxf(floor_y,height(x-150+i*10,z))
+   var prev=Vector3.ZERO
+   for i in 17:
+    var a=PI*i/16.
+    var point=Vector3(x+139*cos(a),floor_y+56+119*sin(a),z)
+    if i>0:
+     beam(prev,point,53,"ad5031")
+     add_scenery((prev+point)*.5,Vector3(30,30,26))
+    if i in [0,16]:pier_column(point.x,z,point.y+12,66,"b35c38")
+    part(point,Vector3(68,61,76),"ba6139" if i%2 else "ac4e31",Vector3.ZERO,3)
+    prev=point
+   var h=height(x+241,z)+123
+   pier_column(x+241,z,h,5,"ce4529")
+   for i in 5:part(Vector3(x+241,h-i*16,z),Vector3(7,8,7),"f1eada")
+   part(Vector3(x+241,h+6,z),Vector3.ONE*3,"ff3020")
+  4:
+   for i in 4:
+    var x=834.+i*87.
+    var z=-1190.+(i%2)*104
+    var h=height(x,z)+[198,274,242,213][i]
+    pier_column(x,z,h-32,61,"455e70")
+    pier_column(x,z,h,44,"163559")
+    for k in 5:part(Vector3(x-28+k*14,h-104,z+31),Vector3(2,144,2),"aabec4")
+    helipad(Vector3(x,h+1,z))
+    part(Vector3(x+18,h+14,z),Vector3(2,28,2),"c44833")
+    part(Vector3(x+18,h+29,z),Vector3.ONE*3,"ff3020")
+   var center=Vector3(910,height(910,-690),-690)
+   for i in 32:
+    var a=TAU*i/32
+    var p=center+Vector3(169*cos(a),0,124*sin(a))
+    var foot=height(p.x,p.z)-5
+    var roof=center.y+56+11*cos(a*2)
+    part(Vector3(p.x,(roof+foot)*.5,p.z),Vector3(33,roof-foot,35),"8b9eaa",Vector3(0,-a,0))
+    part(Vector3(p.x,roof,p.z),Vector3(61,6,37),"ebebdf",Vector3(0,-a,0))
+  5:
+   var x=1550.
+   var z=1510.
+   for i in range(-10,11):
+    for j in range(-7,8):
+     if abs(i)+abs(j)<2:continue
+     var p=Vector3(x+i*24,0,z+j*24)
+     p.y=height(p.x,p.z)+7.
+     part(p,Vector3(21,1.3,15),"163559",Vector3(.39,.13,0))
+     part(p-Vector3.UP*5,Vector3(2,11,2),"747772")
+   var top=height(x,z)+170
+   pier_column(x,z,top,18,"dcd6c5")
+   part(Vector3(x,top,z),Vector3(26,34,26),"fff1cc")
+  6:
+   span_bridge(true)
+   var x=-1240.
+   var z=1200.
+   part(Vector3(x,-10,z),Vector3(168,4,24),"976444")
+   for i in 5:pier_column(x+i*32-64,z,-10,5,"5d6265")
+   lookout(x+47,z,91.-height(x+47,z))
+  7:
+   var x=1480.
+   var z=-1660.
+   for i in 8:
+    var px=x+(i%4)*58.
+    var pz=z+floori(i/4.)*84.
+    var p=Vector3(px,height(px,pz)+6,pz)
+    pier_column(px,pz,p.y,24,"494e53")
+    part(p,Vector3(49,17,30),"ef6820")
+    part(p+Vector3.UP*9,Vector3(51,2,32),"f0f2ed")
+    part(p+Vector3(0,2,15),Vector3(41,4,1),"163559")
+   for i in 4:
+    var px=x-58
+    var pz=z+i*28
+    part(Vector3(px,height(px,pz)+8,pz),Vector3(23,23,23),"e0e7ea",Vector3.ZERO,1)
+   var hub=Vector3(x+75,height(x+75,z-64)+54,z-64)
+   pier_column(hub.x,hub.z,hub.y,7,"a4b5c1")
+   var dish=Basis(Vector3.RIGHT,.74)
+   for i in 16:
+    var a=TAU*i/16
+    var rim=hub+dish*Vector3(24*cos(a),7,24*sin(a))
+    beam(hub,rim,8.5,"ebf1f4")
+    beam(rim,hub+dish.y*22,.62,"adb5bd")
+   pier_column(x+240,z,height(x+240,z)+4,25,"565c64")
+   helipad(Vector3(x+240,height(x+240,z)+4,z))
+ assembly(details)
