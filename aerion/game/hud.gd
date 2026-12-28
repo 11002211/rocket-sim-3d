@@ -18,8 +18,8 @@ var fleet_page=0
 var garage_page=0
 var audio_page=false
 var styles={}
-const WEATHER=["Gündüz","Gün batımı","Fırtına"]
-const SKY_COLORS=[Color("91dbff"),Color("ffc181"),Color("c9b2ff")]
+const WEATHER=["Şafak","Gündüz","Gün batımı","Gece","Fırtına"]
+const SKY_COLORS=[Color("ffa8aa"),Color("91dbff"),Color("ffc181"),Color("adbaff"),Color("c9b2ff")]
 func _ready():
  set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
  bold.base_font=font
@@ -212,7 +212,7 @@ func contracts():
   var px=x+25+(i%2)*451
   var py=113+int(i/2)*70
   var checked=g.Contract.completion_key(g.zone,i) in g.completed
-  var weather=2 if i==11 else (1 if i==15 else g.weather_id)
+  var weather=g.contract_weather(i)
   if g.job==-2 and g.task==i:active_card(px,py,436,66)
   else:box(px,py,436,66,Color("12383e") if checked else Color("173548"))
   label(px+16,py+25,g.Contract.TASKS[i],16,white,true)
@@ -303,11 +303,27 @@ func flight():
  shade(true)
  btn(26,20,81,"II","pause")
  var fields=[["HIZ","%d km/sa"%(f.speed*3.6)],["YERDEN","%d m"%f.agl],["İRTİFA","%d m"%f.pos.y],["YOL","%.2f km"%(g.flying_dist/1000.)],["YÜK","%.1f G"%f.g],["YAKIT","%d %%"%(f.fuel*100.)]]
+ if f.jet:fields[0][0]="HIZ   M %.2f"%(f.speed/340.)
  for i in fields.size():
   var x=143+i*(w-326)/6.
   label(x,37,fields[i][0],14,grey,true)
   label(x,69,fields[i][1],23,white,true)
  btn(w-165,20,141,"Kamera","camera")
+ label(w-185,110,"%+.0f m/sn"%f.vel.y,16,mint if f.vel.y>=-4. else gold,true,2)
+ btn(w-165,134,141,"Duman","smoke",g.smoke_on,48)
+ var distance_home=Vector2(f.pos.x,f.pos.z).length()
+ if distance_home>600.:
+  var bearing=wrapf(atan2(f.pos.x,f.pos.z)-f.heading,-PI,PI)
+  box(w*.5-121,146,242,35,Color("071a2cdd"))
+  label(w*.5,169,"PİST  %.1f km  %s %d°"%[distance_home*.001,"‹" if bearing>0. else "›",roundi(absf(rad_to_deg(bearing)))],16,mint,true,1)
+ if f.airborne and f.agl<120. and absf(f.pos.x)<120. and absf(f.pos.z)<1400.:
+  var hint="PİST HİZALI"
+  if f.gear<.88:hint="TAKIMI AÇ"
+  elif f.speed>maxf(32.,f.stall_speed*1.55):hint="YAVAŞLA"
+  elif absf(f.pos.x)>18. or absf(sin(f.heading))>.18:hint="PİSTE HİZALAN"
+  var alpha=1.-smoothstep(100.,120.,f.agl)
+  box(w-207,192,183,37,Color(.03,.11,.17,.82*alpha))
+  label(w-115,217,hint,16,Color(mint if hint=="PİST HİZALI" else gold,alpha),true,1)
  var msg=g.JOBS[g.job][1] if g.job>=0 else "Serbest uçuş    /    "+g.TYPES[g.frame]
  if g.contract and not g.contract.done:
   var task=g.contract
@@ -334,10 +350,10 @@ func flight():
  if warn.id>=0:
   var severe=warn.id in [1,2,4,6]
   var color=Color('be331e') if severe else Color('b66512')
-  box(w*.5-232,153,464,82,Color("071a2ce8"))
-  box(w*.5-232,153,9,82,color,4)
-  label(w*.5,184,warn.MESSAGES[warn.id][0],22,Color("ff906d") if severe else gold,true,1)
-  label(w*.5,216,warn.MESSAGES[warn.id][1],18,white,true,1)
+  box(w*.5-232,185,464,82,Color("071a2ce8"))
+  box(w*.5-232,185,9,82,color,4)
+  label(w*.5,216,warn.MESSAGES[warn.id][0],22,Color("ff906d") if severe else gold,true,1)
+  label(w*.5,248,warn.MESSAGES[warn.id][1],18,white,true,1)
   if severe:draw_rect(Rect2(3,3,w-6,h-6),Color(1,.26,.1,.48+.18*sin(g.sim_time*6)),false,6.)
  if f.airborne:
   box(28,136,172,65,Color("081b2cbe"))
@@ -480,7 +496,7 @@ func action(a):
    g.zone=(g.zone+1)%8
    g.world.sector(g.zone)
   'weather':
-   g.weather_id=(g.weather_id+1)%3
+   g.weather_id=(g.weather_id+1)%WEATHER.size()
    g.set_weather(g.weather_id)
   'paint':g.menu('paintshop')
   'engine':
@@ -519,6 +535,9 @@ func action(a):
    g.frame=i
    g.menu()
    g.save()
+  'smoke':
+   g.smoke_on=not g.smoke_on
+   g.smoke_timer=0.
   'brake':g.f.brake=not g.f.brake
   'flaps':
    g.f.flaps=not g.f.flaps
@@ -570,6 +589,7 @@ func _input(e):
    action("pause" if g.state=="fly" else ("resume" if g.state=="pause" else "home"))
   if e.keycode==KEY_ENTER and g.state=="home":action('launch')
   if g.state=="fly":
+   if e.keycode==KEY_S:action('smoke')
    if e.keycode==KEY_B:action('drop')
    if e.keycode==KEY_C:action("camera")
    if e.keycode==KEY_F:action("flaps")

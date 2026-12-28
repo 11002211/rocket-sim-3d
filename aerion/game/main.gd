@@ -88,7 +88,12 @@ var notify_left=0.
 var timeline=[]
 var playback=0.
 var prev_air=false
-var weather_id=0
+var weather_id=1
+var active_weather=1
+var servicing=false
+var smoke_on=false
+var smoke_timer=0.
+var smoke_color=Vector3.ONE
 const ZONES=["Çam Vadisi","Kar Sırtı","Kıyı Şeridi","Bozkır","Kuleler","Kum Denizi","Adalar","Buz Burnu"]
 var zone=0
 var gyro=false
@@ -322,8 +327,15 @@ func place_lamps(idx):
  update_lamps()
 
 func update_lamps():
+ if aircraft_ext:
+  var flash_time=fmod(sim_time,1.35)
+  var strobe=flash_time<.065 or (flash_time>.16 and flash_time<.225)
+  for point in aircraft_ext.nav:
+   point.material_override.emission_energy_multiplier=5. if strobe else (2.6 if active_weather==3 else 1.6)
+  return
  if not lamps.visible:return
  var gain=.85+.49*(1.-world.daylight)+.44*world.storm
+ if active_weather==3:gain=2.6
  if absf(gain-lamp_gain)>.015:
   lamp_gain=gain
   for mat in lamp_materials:mat.emission_energy_multiplier=gain
@@ -441,6 +453,7 @@ func load_state():
  for key in ["voice_enabled","show_fps"]:
   var value=c.get_value("settings",key,get(key))
   if value is bool:set(key,value)
+ weather_id=clampi(weather_id,0,4) if weather_id is int else 1
  var last_win=c.get_value("journal","final_complete",false)
  unlocked=clampi(unlocked,0,JOBS.size()-1)
  final_complete=last_win is bool and last_win and unlocked==JOBS.size()-1
@@ -472,7 +485,14 @@ func apply_settings():
  world.solar.directional_shadow_max_distance=[280.,300.,320.,340.,360.][preset]
  Engine.max_fps=60
 func set_weather(i):
- world.weather([.84,.07,.54][i],[0.,0.,.88][i])
+ active_weather=clampi(i,0,4)
+ world.weather([.28,.84,.09,0.,.54][active_weather],[0.,0.,0.,.05,.88][active_weather])
+
+func contract_weather(kind):
+ if kind==11:return 4
+ if kind==15:return 2
+ return weather_id
+
 const PAINT=["a51f18","0e4874","236247","eaa325","26343e","e9dfbb","ff531b","146470","562637","e3e6ed","655487","155cb4","90ad3e","b46930","323268","9c1849","63bccc","1e2024"]
 const LIVERY=["Mercan","Okyanus","Orman","Kehribar","Grafit","Fildişi","Volkan","Lagün","Bordo","Kutup","Lavanta","Kobalt","Fıstık","Bakır","Gece","Vişne","Buz","Karbon"]
 var preview=1
@@ -692,9 +712,9 @@ func resume_profile():
  save()
  toast("Kuzgun hazır   •   4. görev açıldı")
 func job_weather(n):
- if n in [7,11,16,17,18,19,20,21,23]:return 0
- if n in [5,10,14,22]:return 2
- if n in [8,9]:return 1
+ if n in [7,11,16,17,18,19,20,21,23]:return 1
+ if n in [5,10,14,22]:return 4
+ if n in [8,9]:return 2
  return weather_id
 
 func launch():
@@ -721,6 +741,11 @@ func launch():
 
  if frame==0 and job==-2:frame=1
  configure()
+ servicing=false
+ smoke_on=false
+ smoke_timer=0.
+ var paint=Color(PAINT[palette[frame]])
+ smoke_color=Vector3(paint.r,paint.g,paint.b)
  state='fly'
  stick=Vector2.ZERO
  gate=0
@@ -763,7 +788,7 @@ func launch():
   contract=Contract.new()
   add_child(contract)
   contract.begin(self)
-  if task==11:set_weather(2)
+  set_weather(contract_weather(task))
  if job in [3,5,9,16,18,22]:
   var count={3:3,5:3,9:4,16:4,18:4,22:5}[job]
   for i in count:
@@ -839,6 +864,18 @@ func finish(reason,ok=false):
   unlocked=mini(JOBS.size()-1,maxi(unlocked,job+1))
  cash+=earned
  save()
+func service_runway(dt):
+ if f.airborne or f.speed>=5. or absf(f.pos.x)>=18. or absf(f.pos.z)>=690.:
+  servicing=false
+  return
+ if not servicing and f.fuel>=.98 and f.health>=.98:return
+ servicing=true
+ f.fuel=move_toward(f.fuel,1.,dt*.16)
+ f.health=move_toward(f.health,1.,dt*.1)
+ if f.fuel>=1. and f.health>=1.:
+  servicing=false
+  toast("İkmal ve bakım tamamlandı")
+
 func mission(dt):
  if f.airborne:
   flying_dist+=f.vel.length()*dt
@@ -857,6 +894,7 @@ func mission(dt):
    f.crash=hit
    finish(hit)
    return
+ service_runway(dt)
  if contract:
   contract.tick(self,dt)
   return
@@ -1056,7 +1094,7 @@ func _physics_process(dt):
   return
  if state!='fly':return
  var keys=Input
- var ctrl=stick+Vector2(float(keys.is_key_pressed(KEY_RIGHT) or keys.is_key_pressed(KEY_D))-float(keys.is_key_pressed(KEY_LEFT) or keys.is_key_pressed(KEY_A)),float(keys.is_key_pressed(KEY_UP) or keys.is_key_pressed(KEY_W))-float(keys.is_key_pressed(KEY_DOWN) or keys.is_key_pressed(KEY_S)))
+ var ctrl=stick+Vector2(float(keys.is_key_pressed(KEY_RIGHT) or keys.is_key_pressed(KEY_D))-float(keys.is_key_pressed(KEY_LEFT) or keys.is_key_pressed(KEY_A)),float(keys.is_key_pressed(KEY_UP) or keys.is_key_pressed(KEY_W))-float(keys.is_key_pressed(KEY_DOWN)))
  if not Input.get_connected_joypads().is_empty():
   var pad=Input.get_connected_joypads()[0]
   var vector=Vector2(Input.get_joy_axis(pad,JOY_AXIS_LEFT_X),-Input.get_joy_axis(pad,JOY_AXIS_LEFT_Y))
@@ -1086,7 +1124,7 @@ func _physics_process(dt):
  alert.tick(self,dt)
  animate_aircraft(dt)
  sync_camera(dt)
- if camera_id==1:
+ if camera_id==1 and not smoke_on:
   if air_fx.active:air_fx.reset()
  else:
   air_fx.advance(self,dt)
@@ -1099,8 +1137,6 @@ func _process(dt):
  if motor_demo and state=='garage':
   if aircraft_ext:aircraft_ext.animate(f,dt,false)
   else:active_rotor.rotate_z(dt*2.)
- if state=='fly' and job==-1:
-  if events%6==0:world.weather(.5+.46*cos(f.t*.011+(PI if weather_id==1 else 0.)),[0.,0.,.85][weather_id])
  if state=='impact':notify_left=0.
  if state=='end' and contract and contract.done and contract.spray_left>0.:
   contract.spray_left-=dt
@@ -1526,6 +1562,12 @@ void fragment(){
   active=true
   illuminate(g.world)
   var interval=INTERVAL[g.preset]
+  if g.smoke_on and g.f.airborne:
+   g.smoke_timer-=dt
+   if g.smoke_timer<=0.:
+    g.smoke_timer=maxf(interval,clampf(2.2/maxf(1.,g.f.speed),.024,.08))
+    var outlet=g.plane.to_global(Vector3(0,-.31,5.6))
+    emit_card(g.preset,outlet,g.f.wind*.76+Vector3.UP*.48,0,g.smoke_color,1.9,3.8,4.6,.43)
   if g.f.health<.45:damaged_engine(g,dt,interval)
   elif g.frame>=1 and g.frame<=4:propeller(g,dt,interval)
   if g.f.jet and g.frame>=6:transonic(g,dt)
