@@ -8,6 +8,11 @@ var roll=0.
 var omega=Vector3.ZERO
 var throttle=0.
 var rpm=0.
+const VNE=[78.,95.,125.,155.,185.,290.,390.,440.,115.,195.,165.,540.]
+var vne=0.
+var engine_temp=0.
+var overspeed=0.
+var g_strain=0.
 var airborne=false
 var speed=0.
 var aoa=0.
@@ -54,6 +59,10 @@ func setup(index,mods):
  skip_time=-1.
  crash=""
  frame=index
+ vne=VNE[index]
+ engine_temp=0.
+ overspeed=0.
+ g_strain=0.
  parts=mods.duplicate()
  while parts.size()<10:parts.append(0)
  jet=index in [5,6,7,11]
@@ -131,6 +140,23 @@ func touchdown(ground):
   health-=maxf(0.,touch_speed-2.6)*.067
   if touch_speed>3.7:vel.y=touch_speed*(.24-.036*parts[6])
 
+func update_heat(dt):
+ if frame==0:return
+ var afterburner=frame in [7,11] and rpm>.85
+ if throttle<.8:
+  var cooling=(1.+.8*smoothstep(1000.,2400.,pos.y))*(1.4-.65*throttle)
+  engine_temp=move_toward(engine_temp,0.,dt*cooling/14.)
+ elif rpm>.90 or afterburner:
+  engine_temp=move_toward(engine_temp,1.,dt/(19. if afterburner else 23.))
+
+func update_stress(dt):
+ if speed>vne:
+  var excess=clampf(speed/vne-1.,0.,.5)
+  overspeed=move_toward(overspeed,1.,dt*(.25+1.5*excess))
+  health-=dt*.009*smoothstep(.55,1.,overspeed)
+ else:
+  overspeed=move_toward(overspeed,0.,dt*.72)
+
 func step(dt,stick,ground,gust,mode):
  if damage_mode=="skip" and t-skip_time>.4:damage_mode=""
  if not is_finite(dt) or dt<=0.:return
@@ -147,6 +173,8 @@ func step(dt,stick,ground,gust,mode):
  wind.y+=_thermal(clearance,safe)
  if fuel<=0 or health<.12:throttle=0
  rpm=move_toward(rpm,throttle,dt*(.31 if jet else .56))
+ update_heat(dt)
+ var heat=smoothstep(.85,1.,engine_temp)
  fuel=maxf(0.,fuel-rpm*dt*(1.-.04*parts[9])/capacity)
  _suspension(dt)
  flap_position=move_toward(flap_position,1. if flaps else 0.,dt*.6)
@@ -157,6 +185,8 @@ func step(dt,stick,ground,gust,mode):
   crash='Uçuş kesildi'
   return
  speed=sqrt(speed_squared)
+ update_stress(dt)
+ var gust_speed=wind.length()
  var course=atan2(air.y,maxf(.5,Vector2(air.x,air.z).length()))
  var agility=.78 if frame==0 else (.91 if frame<=2 else (1.09 if frame<=4 else .93))
  if frame==9:agility=1.52
@@ -201,6 +231,12 @@ func step(dt,stick,ground,gust,mode):
   rates.y+=loss*wing_drop*.28
   if not jet and mode!=0:rates.z+=rpm*.036*(1.-assist)
   rates.z+=wind.y*.017
+  # Wind shear and terrain eddies taper off above the ridge.
+  var shear=smoothstep(3.5,7.,gust_speed)
+  var ridge=(1.-smoothstep(0.,120.,clearance))*smoothstep(50.,170.,speed)
+  var turbulence=(.68*shear+.74*ridge)*smoothstep(4.,19.,clearance)
+  rates.x+=turbulence*(.043*sin(t*4.7)+.023*sin(t*9.1+.4))
+  rates.z+=turbulence*(.092*sin(t*3.3+1.7)+.046*sin(t*7.2))
   rates.z*=1.+.018*parts[5]+.012*parts[2]
 
  omega=omega.lerp(rates,1.-exp(-dt*turn*(4.4+assist*2.)))
@@ -225,7 +261,9 @@ func step(dt,stick,ground,gust,mode):
  var wave=0.
  if jet and frame>=6:wave=smoothstep(.85,.965,mach)*(1.-smoothstep(.985,1.05,mach))
  var stall_buffet=maxf(smoothstep(.76,1.,risk),loss)
- buffet=lerpf(buffet,maxf(stall_buffet,wave*(.093 if safe else .14)),minf(1.,dt*7.))
+ var vibration=maxf(stall_buffet,wave*(.093 if safe else .14))
+ vibration+=.075*heat*rpm+.5*overspeed
+ buffet=lerpf(buffet,minf(1.,vibration),minf(1.,dt*7.))
  var cl=clampf(.31+aoa*4.65+.38*flap_lift,-1.18,1.56+.22*flap_lift)
  cl*=1.-.74*loss
  var ground_effect=1.-smoothstep(.01,6.,clearance)
@@ -235,6 +273,12 @@ func step(dt,stick,ground,gust,mode):
  var lift=q*area*cl*(.78+.22*health)
  var max_g=[4.7,5.31,5.92,6.53,7.14,7.75,8.36,8.97,4.8,10.,4.4,9.6][frame]*avionics
  g=clampf(lift/(kg*9.81),-4.,max_g+2.)
+ if g>5.:
+  g_strain=move_toward(g_strain,1.,dt*(.18+.092*(g-5.)))
+ elif g< -2.2:
+  g_strain=move_toward(g_strain,-1.,dt*(.36+.16*(-g-2.2)))
+ else:
+  g_strain=move_toward(g_strain,0.,dt*.83)
  load_damage=move_toward(load_damage,clampf(g-max_g,0.,2.),dt*4./avionics)
  health-=dt*.09*load_damage
  var norm=air.normalized()
@@ -243,6 +287,7 @@ func step(dt,stick,ground,gust,mode):
  var induced=.049*free_cl*free_cl*(1.-.33*ground_effect)*(1.-.023*parts[2]-.012*parts[5])
  var drag_coeff=drag+induced+.058*flap_position+(.017*gear if frame>2 else 0.)+(.17*braking if brake else 0.)+.155*loss+.06*stall_buffet
  var thrust=power*rpm*(.6+.4*health)/(1.+(0. if jet else speed*.009))
+ thrust*=1.-.12*heat
  thrust*=1.+.05*parts[9]*smoothstep(.68,.95,rpm)
  thrust*=pow(density/1.225,.38 if jet else (.87 if frame<=2 else .71))
  drag_coeff+=wave*(.0068 if frame==6 else .0059)
@@ -255,7 +300,10 @@ func step(dt,stick,ground,gust,mode):
  else:
   acc-=basis.x*side*minf(6.,.9/dt)
   acc.y=maxf(0.,acc.y)
-  vel=vel.move_toward(Vector3.ZERO,dt*(7.1*braking if brake else .49))
+  var grip=.72 if gust_speed>3.5 else 1.
+  var crosswind=clampf(wind.dot(basis.x),-12.,12.)
+  acc+=basis.x*crosswind*.19*smoothstep(5.,32.,speed)*smoothstep(3.5,5.,gust_speed)
+  vel=vel.move_toward(Vector3.ZERO,dt*(7.1*braking*grip if brake else .49))
  if acc.y>.12 and not airborne and speed>11:
   airborne=true
   vel.y=.48
