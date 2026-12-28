@@ -22,6 +22,11 @@ var solar=DirectionalLight3D.new()
 var env=Environment.new()
 var sky_mat=ShaderMaterial.new()
 var grain
+# Match sky.gdshader's UV drift and the dome's camera offset.
+const CLOUD_DRIFT=Vector2(.0008,.0003)
+const CLOUD_SCALE=.00017
+var ground_surfaces=[]
+var sunlight={}
 var sock=Node3D.new()
 
 var daylight=1.0
@@ -128,6 +133,7 @@ func terrain():
     grid[row*l+col]=src[order[offset+(1 if row==0 else 2)]]
     offset+=6
   data[attr]=grid
+ ground_surfaces.clear()
  var land=ground_material(false)
  var indices=PackedInt32Array()
  const SIDE=70
@@ -151,7 +157,23 @@ func terrain():
    ground_instance(tile,land)
  var ocean=PlaneMesh.new()
  ocean.size=Vector2.ONE*16000
- ground_instance(ocean,ground_material(true)).position.y=-12
+ # One segment per four terrain intervals, plus a skirt at each edge.
+ ocean.subdivide_width=71
+ ocean.subdivide_depth=71
+ var water=ground_material(true)
+ water.set_shader_parameter("coast_height",coast_texture(data[Mesh.ARRAY_VERTEX],l))
+ ground_instance(ocean,water).position.y=-12
+
+func coast_texture(vertices:PackedVector3Array,side:int):
+ # Filterable RG8 metres in two bytes. Reuse the rendered grid, no height resampling.
+ var bytes=PackedByteArray()
+ bytes.resize(vertices.size()*2)
+ for i in vertices.size():
+  var value=clampi(roundi((vertices[i].y+256.)*32.),0,65535)
+  bytes[2*i]=value>>8
+  bytes[2*i+1]=value&255
+ var img=Image.create_from_data(side,side,false,Image.FORMAT_RG8,bytes)
+ return ImageTexture.create_from_image(img)
 
 func ground_material(sea):
  var mat=ShaderMaterial.new()
@@ -159,7 +181,15 @@ func ground_material(sea):
  mat.set_shader_parameter('grain',grain)
  mat.set_shader_parameter('sea',sea)
  mat.set_shader_parameter('zone',region)
+ mat.set_shader_parameter('cloud_drift',CLOUD_DRIFT)
+ mat.set_shader_parameter('cloud_scale',CLOUD_SCALE)
+ ground_surfaces.append(mat)
+ sync_surface(mat)
  return mat
+
+func sync_surface(mat):
+ for key in sunlight:
+  mat.set_shader_parameter(key,sunlight[key])
 
 func ground_instance(mesh,mat):
  var inst=MeshInstance3D.new()
@@ -389,12 +419,8 @@ func _ready():
  var we=WorldEnvironment.new()
  env.background_mode=Environment.BG_COLOR
  env.background_color=Color('d9dfeb')
- env.ambient_light_source=Environment.AMBIENT_SOURCE_COLOR
- env.ambient_light_color=Color('dde7f5')
- env.ambient_light_energy=.53
+ env.ambient_light_color=Color('abc5e7')
  env.fog_enabled=true
- env.fog_light_color=Color('c6d8e2')
- env.fog_sun_scatter=.08
  env.fog_sky_affect=0.
  we.environment=env
  add_child(we)
@@ -408,17 +434,12 @@ func _ready():
  solar.directional_shadow_split_2=.2
  solar.directional_shadow_split_3=.48
  var sky=Sky.new()
- ambient.sky_top_color=Color('4778a5')
- ambient.sky_horizon_color=Color('c2d5e4')
  ambient.ground_bottom_color=Color('665439')
- ambient.ground_horizon_color=Color('b8b298')
  sky.sky_material=ambient
  env.sky=sky
  env.reflected_light_source=Environment.REFLECTION_SOURCE_SKY
  env.ambient_light_source=Environment.AMBIENT_SOURCE_SKY
- env.ambient_light_sky_contribution=.61
  env.tonemap_mode=Environment.TONE_MAPPER_FILMIC
- env.tonemap_exposure=.89
  dome=MeshInstance3D.new()
  dome.mesh=SphereMesh.new()
  dome.mesh.radius=9300
@@ -439,11 +460,13 @@ func weather(day,rain):
  storm=rain
  var s=Vector3(.56,.14+day*.59,-.69).normalized()
  solar.look_at(-s)
- solar.light_energy=(.62+day*.23)*(1.-rain*.65)
- solar.light_color=Color('ffb373').lerp(Color('ffefd6'),day)
- env.ambient_light_energy=.26+.13*day
- env.fog_density= .00047+rain*.0013
- env.fog_light_color=Color('ffbba1').lerp(Color('bfd4e3'),day).lerp(Color('697c8a'),rain)
+ solar.light_energy=(.64+day*.115)*(1.-rain*.65)
+ solar.light_color=Color('ffa561').lerp(Color('ffebce'),day)
+ env.tonemap_exposure=.89-.085*day+.04*rain
+ env.ambient_light_sky_contribution=.56+.14*day
+ env.ambient_light_energy=.245+.085*day+.035*rain
+ env.fog_density=.00038+rain*.00139
+ env.fog_sun_scatter=(.12+.15*(1.-day))*(1.-.8*rain)
  # ProceduralSkyMaterial reads the same DirectionalLight3D as the dome.
  var horizon=Color(.96,.68,.46).lerp(Color(.84,.89,.91),day)
  var zenith=Color(.082,.16,.30).lerp(Color(.052,.246,.46),day)
@@ -454,9 +477,19 @@ func weather(day,rain):
  ambient.sky_top_color=zenith.lerp(overcast,rain*.52)
  ambient.sky_horizon_color=horizon.lerp(overcast,rain*.52)
  ambient.ground_horizon_color=ambient.sky_horizon_color
+ env.fog_light_color=ambient.sky_horizon_color.lerp(Color('85acce'),.21+.32*s.y).lerp(Color('627687'),rain*.52)
+ sunlight={
+  "sun":s, "sun_color":rgb(solar.light_color),
+  "horizon":rgb(ambient.sky_horizon_color), "zenith":rgb(ambient.sky_top_color),
+  "storm":rain, "cloud_shift":Vector2(s.x,s.z)*(.095/(.075+s.y))
+ }
+ for mat in ground_surfaces:sync_surface(mat)
  sky_mat.set_shader_parameter('sun',s)
  sky_mat.set_shader_parameter('daylight',day)
  sky_mat.set_shader_parameter('storm',rain)
+
+func rgb(c:Color):
+ return Vector3(c.r,c.g,c.b)
 func tick(dt,cam,wind):
  elapsed+=dt
  for j in traffic_nodes.size():
@@ -471,7 +504,7 @@ func tick(dt,cam,wind):
  dome.global_position=cam
  sock.rotation.y=atan2(-wind.z,wind.x)+sin(elapsed*2)*.12
  sock.rotation.z=.07*sin(elapsed*5)
- sky_mat.set_shader_parameter('offset',Vector2(cam.x,cam.z)*.00017)
+ sky_mat.set_shader_parameter('offset',Vector2(cam.x,cam.z)*CLOUD_SCALE)
 
 func pine():
  var st=SurfaceTool.new()
