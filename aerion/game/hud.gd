@@ -13,6 +13,7 @@ var white=Color('f6f5eb')
 var grey=Color('b7cace')
 var gold=Color('ffb43e')
 var mint=Color('7de1c1')
+var badges_open=false
 var page=0
 var fleet_page=0
 var garage_page=0
@@ -168,7 +169,23 @@ func jobs():
  var x=w*.5-463
  box(x,23,926,h-46,panel,20)
  label(x+31,78,"Uçuş defteri",34,white,true)
+ btn(x+335,42,236,"Görevlere dön" if badges_open else "Rozetler  %d/10"%g.badges.size(),"badges",badges_open,45)
  label(x+890,74,"REKOR   /   %.2f km"%(g.best/1000.),18,mint,true,2)
+ if badges_open:
+  var row=0
+  for key in g.BADGES:
+   var entry=g.BADGES[key]
+   var earned=key in g.badges
+   var top=110+row*55
+   box(x+26,top,874,49,Color("12383e") if earned else Color("102838"))
+   if earned:checkmark(x+54,top+25)
+   label(x+83,top+31,entry[0],17,white if earned else grey,true)
+   label(x+725,top+31,"Açıldı" if earned else "Kilitli",15,mint if earned else grey,true,2)
+   label(x+872,top+31,"+%d KR"%entry[1],17,gold,true,2)
+   row+=1
+  btn(x+25,h-113,433,"Görevler","badges")
+  btn(x+479,h-113,433,"Hangar","home",true)
+  return
  for j in 8:
   var n=j+page*8
   var y=100+j*68
@@ -418,6 +435,10 @@ func _draw():
   'replay':
    btn(w-187,26,155,"Geri","end")
    label(38,60,"TEKRAR    /    0.8×",18,gold,true)
+ if not game.badge_messages.is_empty() and game.state not in ["impact","pause"]:
+  var y=92 if game.state=="end" else 278
+  box(w*.5-310,y,620,48,Color("103a3afa"))
+  label(w*.5,y+31,game.badge_messages[0],17,gold,true,1)
  if game.notify_left>0 and game.state not in ['end','pause','impact'] and game.alert.id<0:
   box(w/2-270,219,540,45,Color('071a2cdf'))
   label(w/2,249,game.notice,17,mint,true,1)
@@ -439,7 +460,9 @@ func action(a):
    g.apply_audio()
   'sensitivity':g.touch_sensitivity=(g.touch_sensitivity+1)%3
   'fps':g.show_fps=not g.show_fps
+  'badges':badges_open=not badges_open
   'home','fleet','garage','settings','jobs','contracts':
+   badges_open=false
    page=int(maxi(0,g.job)/8)
    fleet_page=int(g.frame/6)
    garage_page=0

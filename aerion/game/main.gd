@@ -66,6 +66,22 @@ var voice_enabled=true
 var touch_sensitivity=1
 var show_fps=true
 var final_complete=false
+const BADGES={
+ "first_land":["İlk temiz iniş",200],
+ "mach1":["Ses duvarını aş",500],
+ "altitude":["1.500 m üstüne çık",350],
+ "long_haul":["Tek uçuşta 10 km uç",400],
+ "night_fly":["Gece 1 dakika uç",300],
+ "storm_pilot":["Fırtınada görevi %85 üstü gövdeyle bitir",450],
+ "water_touch":["Kartal ile suya in",400],
+ "collector":["Filoya 5 uçak kat",600],
+ "master_tech":["Bir parçayı 5/5 yap",450],
+ "ace":["Tüm kariyer görevlerini tamamla",1500]
+}
+var badges=[]
+var badge_messages=[]
+var badge_time=0.
+var night_time=0.
 var voice_level=0.
 var camera_id=0
 var orbit=.96
@@ -352,6 +368,7 @@ func update_lamps():
 func _ready():
  for j in TYPES.size():stats.append([0,0,0])
  load_state()
+ if check_profile_badges():save()
  add_child(world)
  add_child(plane)
  prepare_surfaces()
@@ -459,14 +476,49 @@ func load_state():
  final_complete=last_win is bool and last_win and unlocked==JOBS.size()-1
  # The previous campaign ended at index 15.
  if last_win is bool and last_win and unlocked==15:unlocked=16
+ var journal=c.get_value("journal","badges",[])
+ badges.clear()
+ if journal is Array:
+  for key in BADGES:
+   if key in journal:badges.append(key)
  job=unlocked
+
+func award(key):
+ if key in badges:return
+ badges.append(key)
+ var entry=BADGES[key]
+ cash+=entry[1]
+ badge_messages.append("★  %s   +%d KR"%entry)
+
+func check_profile_badges():
+ var before=badges.size()
+ if fleet.size()>=5:award("collector")
+ if 5 in parts:award("master_tech")
+ if final_complete:award("ace")
+ return before!=badges.size()
+
+func flight_badges(dt):
+ var before=badges.size()
+ if f.airborne:
+  if f.speed>=340.:award("mach1")
+  if f.pos.y>1500.:award("altitude")
+  if flying_dist>=10000.:award("long_haul")
+  if active_weather==3:
+   night_time+=dt
+   if night_time+1e-6>=60.:award("night_fly")
+ elif prev_air and f.damage_mode=="":
+  if f.touch_speed<3.8:award("first_land")
+  if frame==8 and world.height(f.pos.x,f.pos.z)<=-11.9:award("water_touch")
+ if before!=badges.size():save()
+
 func save():
+ check_profile_badges()
  var c=ConfigFile.new()
  for k in ['cash','unlocked','fleet','frame','parts','best','mode','preset','muted','stats','palette','weather_id','gyro','zone','completed','can_resume']:
   c.set_value('profile',k,get(k))
  for key in ["engine_volume","effects_volume","touch_sensitivity","voice_enabled","show_fps"]:
   c.set_value("settings",key,get(key))
- if state=="end" and win and job==JOBS.size()-1:final_complete=true
+ c.set_value("journal","badges",badges)
  c.set_value("journal","final_complete",final_complete)
  if c.save('user://aerion.cfg')!=OK:toast('Kayıt yazılamadı')
 
@@ -741,6 +793,7 @@ func launch():
 
  if frame==0 and job==-2:frame=1
  configure()
+ night_time=0.
  servicing=false
  smoke_on=false
  smoke_timer=0.
@@ -862,6 +915,8 @@ func finish(reason,ok=false):
  elif ok and job>=0:
   earned+=job_reward(job)
   unlocked=mini(JOBS.size()-1,maxi(unlocked,job+1))
+  if job==JOBS.size()-1:final_complete=true
+ if ok and (contract or job>=0) and active_weather==4 and f.health>.85:award("storm_pilot")
  cash+=earned
  save()
 func service_runway(dt):
@@ -894,8 +949,10 @@ func mission(dt):
    f.crash=hit
    finish(hit)
    return
+ flight_badges(dt)
  service_runway(dt)
  if contract:
+  prev_air=f.airborne
   contract.tick(self,dt)
   return
  var done=false
@@ -1132,6 +1189,11 @@ func _physics_process(dt):
 func _process(dt):
  sim_time+=dt
  notify_left-=dt
+ if not badge_messages.is_empty() and state not in ["impact","pause"]:
+  badge_time+=dt
+  if badge_time>=3.:
+   badge_messages.pop_front()
+   badge_time=0.
  if state in ['home','garage','fleet','jobs','settings','contracts','paintshop']:
   home_camera()
  if motor_demo and state=='garage':
