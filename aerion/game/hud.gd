@@ -192,10 +192,34 @@ func settings():
 func flight():
  var g=game
  var f=g.f
- if g.world.storm>.2:
-  for j in 95:
-   var p=Vector2(fposmod(j*97.-g.sim_time*350.,w),fposmod(j*j*45.+g.sim_time*1080,h))
-   draw_line(p,p+Vector2(-6,19),Color(1.,1.,1.,.24),1.4)
+ if g.world.storm>.01:
+  var rain=clampf(g.world.storm,0.,1.)
+  var rush=smoothstep(0.,245.,f.speed)
+  var cockpit=g.camera_id==1
+  # Integrate travel so throttle changes never teleport the streaks.
+  var travel:Vector2=get_meta(&"rain_travel",Vector2(0.,g.sim_time))
+  travel.x+=clampf(g.sim_time-travel.y,0.,.075)*(1.+rush*.72)*(1.12 if cockpit else 1.)
+  travel.y=g.sim_time
+  set_meta(&"rain_travel",travel)
+  for layer in 2:
+   var close=layer==1
+   var slant=-.16 if cockpit else -.31
+   var streak=Vector2(slant,1.)*(25. if close else 12.)*(1.+rush*.65)
+   var drops=roundi(rain*(39 if close else 72)*(1.12 if cockpit else 1.))
+   var ink=Color(.83,.92,1.,(.31 if close else .17)*sqrt(rain))
+   for j in drops:
+    var fall=travel.x*(1280. if close else 675.)*(.86+.047*(j%7))
+    var p=Vector2(fposmod(j*317.3+layer*71.+slant*fall,w),fposmod(j*139.7+j*j*7.1+fall,h+streak.y)-streak.y)
+    draw_line(p,p+streak,ink,1.8 if close else 1.)
+  if cockpit:
+   for j in roundi(10.*rain):
+    var phase=fposmod(j*.38197+travel.x*(.22+.027*(j%4)),1.)
+    var edge=w*(.023+.018*(j%5)) + 4.*sin(phase*8.+j)
+    var drop=Vector2(edge if j%2==0 else w-edge,h*phase)
+    var opacity=rain*sin(PI*phase)
+    draw_line(drop-Vector2(1.,11.+rush*13.),drop,Color(.77,.9,1.,.12*opacity),2.)
+    draw_circle(drop,2.4+.6*(j%3),Color(.76,.87,.96,.22*opacity))
+    draw_circle(drop-Vector2(.8,1.),1.,Color(1.,1.,1.,.5*opacity))
  shade(true)
  btn(26,20,81,"II","pause")
  var fields=[["HIZ","%d km/sa"%(f.speed*3.6)],["YERDEN","%d m"%f.agl],["İRTİFA","%d m"%f.pos.y],["YOL","%.2f km"%(g.flying_dist/1000.)],["YÜK","%.1f G"%f.g],["YAKIT","%d %%"%(f.fuel*100.)]]

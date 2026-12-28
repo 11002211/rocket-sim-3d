@@ -666,7 +666,6 @@ func sync_camera(dt,snap=false):
   1:
    cam.global_transform=plane.global_transform*Transform3D(Basis(Vector3.RIGHT,-.13),Vector3(0,1.19,.48) if f.jet else Vector3(0,.973,.91))
    cam.fov=81
-   return
   2:
    dst=plane.to_global(Vector3(5.7,1.48,2.22))
    aim=f.pos-plane.basis.z*1.22
@@ -675,10 +674,22 @@ func sync_camera(dt,snap=false):
    aim=f.pos
   4:
    dst=f.pos+b*Vector3(0,12,31)
- dst.y=maxf(world.height(dst.x,dst.z)+.72,dst.y)
- cam.position=cam.position.lerp(dst,1. if snap or camera_id in [2,3] else 1.-exp(-dt*9.))
- cam.look_at(aim)
- if camera_id==0:cam.rotate_object_local(Vector3.BACK,f.roll*.19)
+ if camera_id!=1:
+  dst.y=maxf(world.height(dst.x,dst.z)+.72,dst.y)
+  cam.position=cam.position.lerp(dst,1. if snap or camera_id in [2,3] else 1.-exp(-dt*9.))
+  cam.look_at(aim)
+  if camera_id==0:cam.rotate_object_local(Vector3.BACK,f.roll*.19)
+ if state=='fly' and not snap and camera_id in [0,1]:
+  var boost=smoothstep(.86,.94,f.rpm) if frame==7 else 0.
+  cam.fov+=boost*(1.15 if camera_id==1 else 1.7)
+  var t=sim_time
+  var vibration=.00085*smoothstep(72.,265.,f.speed)+.00094*boost+.0021*f.buffet
+  var gust=.0015*world.storm
+  var pitch=vibration*(.65*sin(39.*t)+.35*sin(57.3*t)) + gust*sin(7.4*t)
+  var yaw=vibration*.58*sin(32.7*t+.9) + gust*.68*sin(5.3*t+.4)
+  var gain=.62 if camera_id==1 else 1.
+  cam.rotate_object_local(Vector3.RIGHT,pitch*gain)
+  cam.rotate_object_local(Vector3.UP,yaw*gain)
 func end_replay():
  state='end'
  if at_impact.is_empty():return
